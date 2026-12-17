@@ -72,6 +72,18 @@ impl SourceFile {
         let column = self.text[self.line_starts[line]..offset].chars().count() + 1;
         Some((line + 1, column))
     }
+    /// Return one source line without its newline terminator, using one-based indexing.
+    pub fn line(&self, number: usize) -> Option<&str> {
+        let start = *self.line_starts.get(number.checked_sub(1)?)?;
+        let end = self
+            .line_starts
+            .get(number)
+            .copied()
+            .unwrap_or(self.text.len());
+        let line = &self.text[start..end];
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        Some(line.strip_suffix('\r').unwrap_or(line))
+    }
     /// Return the source covered by a valid UTF-8 byte span.
     pub fn slice(&self, span: Span) -> Option<&str> {
         self.text.get(span.start..span.end)
@@ -132,6 +144,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0003" => Some("The lexer encountered an unsupported character."),
         "E0004" => Some("A block comment is missing its closing delimiter."),
         "E0005" => Some("An integer literal is outside the I64 range."),
+        "E0006" => Some("A floating-point literal is invalid or out of F64 range."),
         "E0100" => Some("The source does not match the expected syntax."),
         "E0101" => Some("The main function is missing or has an invalid declaration."),
         "E0102" => Some("A statement is not supported in this position."),
@@ -145,6 +158,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0400" => Some("The LIR failed validation and cannot be executed."),
         "E0500" => Some("An I64 arithmetic operation overflowed."),
         "E0501" => Some("An integer division or remainder used zero as the divisor."),
+        "E0503" => Some("An F64 operation produced a non-finite result."),
         "E0502" => Some("The maximum function call depth was exceeded."),
         _ => None,
     }

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 pub enum Operand {
     String(String),
     Integer(i64),
+    Float(u64),
     Bool(bool),
     Local(usize),
 }
@@ -64,6 +65,16 @@ fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
         {
             Some(Type::Bool)
         }
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            if left == Type::F64 && right == Type::F64 =>
+        {
+            Some(Type::F64)
+        }
+        BinOp::Less | BinOp::LessEqual | BinOp::Greater | BinOp::GreaterEqual
+            if left == Type::F64 && right == Type::F64 =>
+        {
+            Some(Type::Bool)
+        }
         BinOp::Equal | BinOp::NotEqual if left == right => Some(Type::Bool),
         _ => None,
     }
@@ -80,6 +91,7 @@ impl Lower {
         match e {
             Expr::String(s, _) => Ok((Operand::String(s.clone()), Type::String)),
             Expr::Integer(n, _) => Ok((Operand::Integer(*n), Type::I64)),
+            Expr::Float(bits, _) => Ok((Operand::Float(*bits), Type::F64)),
             Expr::Bool(b, _) => Ok((Operand::Bool(*b), Type::Bool)),
             Expr::Name(n, span) => self
                 .names
@@ -120,7 +132,7 @@ impl Lower {
                 let (operand, ty) = self.expr(expr)?;
                 if !matches!(
                     (op, ty),
-                    (UnaryOp::Neg, Type::I64) | (UnaryOp::Not, Type::Bool)
+                    (UnaryOp::Neg, Type::I64 | Type::F64) | (UnaryOp::Not, Type::Bool)
                 ) {
                     return Err(Diagnostic::new(
                         "E0203",
@@ -415,6 +427,8 @@ fn operand_type(op: &Operand, locals: &[Option<Type>]) -> Result<Type, Diagnosti
     match op {
         Operand::String(_) => Ok(Type::String),
         Operand::Integer(_) => Ok(Type::I64),
+        Operand::Float(bits) if f64::from_bits(*bits).is_finite() => Ok(Type::F64),
+        Operand::Float(_) => Err(invalid()),
         Operand::Bool(_) => Ok(Type::Bool),
         Operand::Local(i) => locals.get(*i).copied().flatten().ok_or_else(invalid),
     }
@@ -491,7 +505,7 @@ fn validate_code(
                 let ty = operand_type(operand, &locals)?;
                 if !matches!(
                     (op, ty),
-                    (UnaryOp::Neg, Type::I64) | (UnaryOp::Not, Type::Bool)
+                    (UnaryOp::Neg, Type::I64 | Type::F64) | (UnaryOp::Not, Type::Bool)
                 ) {
                     return Err(invalid());
                 }

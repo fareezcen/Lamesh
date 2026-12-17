@@ -6,12 +6,14 @@ use lamesh_source::{Diagnostic, Span};
 enum Value {
     String(String),
     Integer(i64),
+    Float(u64),
     Bool(bool),
 }
 fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
     match op {
         Operand::String(s) => Value::String(s.clone()),
         Operand::Integer(i) => Value::Integer(*i),
+        Operand::Float(bits) => Value::Float(*bits),
         Operand::Bool(b) => Value::Bool(*b),
         Operand::Local(i) => locals[*i]
             .clone()
@@ -20,7 +22,36 @@ fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
 }
 fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
     if matches!(op, BinOp::Equal | BinOp::NotEqual) {
-        return Ok(Value::Bool((left == right) == (op == BinOp::Equal)));
+        let equal = match (&left, &right) {
+            (Value::Float(a), Value::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+            _ => left == right,
+        };
+        return Ok(Value::Bool(equal == (op == BinOp::Equal)));
+    }
+    if let (Value::Float(a), Value::Float(b)) = (&left, &right) {
+        let (a, b) = (f64::from_bits(*a), f64::from_bits(*b));
+        match op {
+            BinOp::Less => return Ok(Value::Bool(a < b)),
+            BinOp::LessEqual => return Ok(Value::Bool(a <= b)),
+            BinOp::Greater => return Ok(Value::Bool(a > b)),
+            BinOp::GreaterEqual => return Ok(Value::Bool(a >= b)),
+            _ => {}
+        }
+        if matches!(op, BinOp::Div | BinOp::Rem) && b == 0.0 {
+            return Err(Diagnostic::new("E0501", "division by zero", span));
+        }
+        let result = match op {
+            BinOp::Add => a + b,
+            BinOp::Sub => a - b,
+            BinOp::Mul => a * b,
+            BinOp::Div => a / b,
+            BinOp::Rem => a % b,
+            _ => unreachable!("validated operator"),
+        };
+        if !result.is_finite() {
+            return Err(Diagnostic::new("E0503", "non-finite F64 result", span));
+        }
+        return Ok(Value::Float(result.to_bits()));
     }
     if let (Value::Integer(a), Value::Integer(b)) = (left, right) {
         match op {
@@ -101,6 +132,9 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                             Diagnostic::new("E0500", "I64 arithmetic overflow", *span)
                         })?)
                     }
+                    (UnaryOp::Neg, Value::Float(bits)) => {
+                        Value::Float((-f64::from_bits(bits)).to_bits())
+                    }
                     (UnaryOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     _ => unreachable!("LIR validation guarantees operand type"),
                 };
@@ -158,6 +192,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 let s = match value(op, &frame.locals) {
                     Value::String(s) => s,
                     Value::Integer(i) => i.to_string(),
+                    Value::Float(bits) => f64::from_bits(bits).to_string(),
                     Value::Bool(b) => b.to_string(),
                 };
                 output.push_str(&s);

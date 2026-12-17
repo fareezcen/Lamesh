@@ -15,3 +15,19 @@ fn explains_known_and_rejects_unknown_codes() {
     assert!(!unknown.status.success());
     assert!(String::from_utf8(unknown.stderr).unwrap().contains("E9999"));
 }
+#[test]
+fn diagnostics_include_unicode_source_context() {
+    let path = std::env::temp_dir().join(format!("lamesh-cli-{}-unicode.lmsh", std::process::id()));
+    std::fs::write(&path, "fn main() {\n  print(猫);\n}\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lamesh"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("E0200"));
+    assert!(stderr.contains(":2:9"));
+    assert!(stderr.contains("2 |   print(猫);"));
+}

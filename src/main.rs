@@ -53,6 +53,9 @@ fn main() -> ExitCode {
                 .position(e.span.start)
                 .unwrap_or_else(|| e.position(src));
             eprintln!("{e}\n --> {}:{line}:{col}", args[2]);
+            if let Some(text) = source.line(line) {
+                eprintln!(" {line} | {text}");
+            }
             ExitCode::FAILURE
         }
     }
