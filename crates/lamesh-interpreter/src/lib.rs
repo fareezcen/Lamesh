@@ -5,6 +5,7 @@ use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     String(String),
+    Char(char),
     Integer(i64),
     TypedInteger(IntValue),
     Float(u64),
@@ -13,6 +14,7 @@ enum Value {
 }
 fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
     match op {
+        Operand::Char(c) => Value::Char(*c),
         Operand::String(s) => Value::String(s.clone()),
         Operand::Integer(i) => Value::Integer(*i),
         Operand::TypedInteger(i) => Value::TypedInteger(*i),
@@ -98,6 +100,20 @@ fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Dia
                     return Err(Diagnostic::new("E0501", "division by zero", span));
                 }
                 let n = match op {
+                    BinOp::BitAnd => Some(a & b),
+                    BinOp::BitOr => Some(a | b),
+                    BinOp::BitXor => Some(a ^ b),
+                    BinOp::ShiftLeft | BinOp::ShiftRight => {
+                        let count = u32::try_from(b)
+                            .map_err(|_| Diagnostic::new("E0504", "invalid shift count", span))?;
+                        return (if op == BinOp::ShiftLeft {
+                            a.checked_shl(count)
+                        } else {
+                            a.checked_shr(count)
+                        })
+                        .map(|n| Value::TypedInteger(IntValue::$variant(n)))
+                        .ok_or_else(|| Diagnostic::new("E0504", "invalid shift count", span));
+                    }
                     BinOp::Add => a.checked_add(b),
                     BinOp::Sub => a.checked_sub(b),
                     BinOp::Mul => a.checked_mul(b),
@@ -135,6 +151,20 @@ fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Dia
             return Err(Diagnostic::new("E0501", "division by zero", span));
         }
         let n = match op {
+            BinOp::BitAnd => Some(a & b),
+            BinOp::BitOr => Some(a | b),
+            BinOp::BitXor => Some(a ^ b),
+            BinOp::ShiftLeft | BinOp::ShiftRight => {
+                let count = u32::try_from(b)
+                    .map_err(|_| Diagnostic::new("E0504", "invalid shift count", span))?;
+                return (if op == BinOp::ShiftLeft {
+                    a.checked_shl(count)
+                } else {
+                    a.checked_shr(count)
+                })
+                .map(Value::Integer)
+                .ok_or_else(|| Diagnostic::new("E0504", "invalid shift count", span));
+            }
             BinOp::Add => a.checked_add(b),
             BinOp::Sub => a.checked_sub(b),
             BinOp::Mul => a.checked_mul(b),
@@ -226,6 +256,19 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     (UnaryOp::Neg, Value::Float(bits)) => {
                         Value::Float((-f64::from_bits(bits)).to_bits())
                     }
+                    (UnaryOp::BitNot, Value::Integer(n)) => Value::Integer(!n),
+                    (UnaryOp::BitNot, Value::TypedInteger(n)) => Value::TypedInteger(match n {
+                        IntValue::I8(n) => IntValue::I8(!n),
+                        IntValue::I16(n) => IntValue::I16(!n),
+                        IntValue::I32(n) => IntValue::I32(!n),
+                        IntValue::I128(n) => IntValue::I128(!n),
+                        IntValue::U8(n) => IntValue::U8(!n),
+                        IntValue::U16(n) => IntValue::U16(!n),
+                        IntValue::U32(n) => IntValue::U32(!n),
+                        IntValue::U64(n) => IntValue::U64(!n),
+                        IntValue::U128(n) => IntValue::U128(!n),
+                        _ => unreachable!("validated integer"),
+                    }),
                     (UnaryOp::Not, Value::Bool(b)) => Value::Bool(!b),
                     _ => unreachable!("LIR validation guarantees operand type"),
                 };
@@ -281,6 +324,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
             }
             Instruction::Print(op) => {
                 let s = match value(op, &frame.locals) {
+                    Value::Char(c) => c.to_string(),
                     Value::String(s) => s,
                     Value::Integer(i) => i.to_string(),
                     Value::TypedInteger(i) => match i {

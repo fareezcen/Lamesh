@@ -8,6 +8,13 @@ pub enum Kind {
     Float(String),
     Float32(String),
     Bool(bool),
+    Char(char),
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    ShiftLeft,
+    ShiftRight,
     Bang,
     AndAnd,
     OrOr,
@@ -46,6 +53,104 @@ pub struct Token {
     pub kind: Kind,
     pub span: Span,
 }
+fn number(source: &str, start: usize) -> Result<(Kind, usize), Diagnostic> {
+    let bytes = source.as_bytes();
+    let mut i = start;
+    let invalid = |end| Diagnostic::new("E0005", "malformed numeric literal", Span { start, end });
+    let radix = if source[start..].starts_with("0x") {
+        16
+    } else if source[start..].starts_with("0b") {
+        2
+    } else if source[start..].starts_with("0o") {
+        8
+    } else {
+        10
+    };
+    if radix != 10 {
+        i += 2;
+    }
+    let digits_start = i;
+    let scan = |i: &mut usize, radix: u32| {
+        while *i < bytes.len() && ((bytes[*i] as char).is_digit(radix) || bytes[*i] == b'_') {
+            *i += 1;
+        }
+    };
+    scan(&mut i, radix);
+    let digits = &source[digits_start..i];
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+    {
+        return Err(invalid(i));
+    }
+    if radix != 10 {
+        if bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            return Err(invalid(i + 1));
+        }
+        let value = u128::from_str_radix(&digits.replace('_', ""), radix)
+            .map_err(|_| invalid(i))?
+            .to_string();
+        let end = i;
+        if bytes.get(i).is_some_and(|b| matches!(*b, b'i' | b'u')) {
+            i += 1;
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+            return Ok((Kind::TypedInteger(value, source[end..i].to_owned()), i));
+        }
+        return Ok((Kind::Integer(value), i));
+    }
+    let mut is_float = false;
+    if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        is_float = true;
+        i += 1;
+        let start_fraction = i;
+        scan(&mut i, 10);
+        let part = &source[start_fraction..i];
+        if part.ends_with('_') || part.contains("__") {
+            return Err(invalid(i));
+        }
+    }
+    if bytes.get(i).is_some_and(|b| matches!(*b, b'e' | b'E')) {
+        is_float = true;
+        i += 1;
+        if bytes.get(i).is_some_and(|b| matches!(*b, b'+' | b'-')) {
+            i += 1;
+        }
+        let exponent = i;
+        scan(&mut i, 10);
+        let part = &source[exponent..i];
+        if part.is_empty() || part.starts_with('_') || part.ends_with('_') || part.contains("__") {
+            return Err(invalid(i));
+        }
+    }
+    let end = i;
+    if is_float {
+        let value = source[start..end].replace('_', "");
+        if source[i..].starts_with("f32") {
+            i += 3;
+            Ok((Kind::Float32(value), i))
+        } else {
+            Ok((Kind::Float(value), i))
+        }
+    } else if bytes.get(i).is_some_and(|b| matches!(*b, b'i' | b'u')) {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        Ok((
+            Kind::TypedInteger(
+                source[start..end].replace('_', ""),
+                source[end..i].to_owned(),
+            ),
+            i,
+        ))
+    } else {
+        Ok((Kind::Integer(source[start..i].replace('_', "")), i))
+    }
+}
+
 /// Tokenize source; spans are byte offsets.
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
     let mut out = Vec::new();
@@ -107,37 +212,61 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 s => Kind::Ident(s.to_owned()),
             }
         } else if c.is_ascii_digit() {
+            let (kind, end) = number(source, start)?;
+            i = end;
+            kind
+        } else if c == '\'' {
             i += 1;
-            while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i < source.len()
-                && source.as_bytes()[i] == b'.'
-                && source.as_bytes().get(i + 1).is_some_and(u8::is_ascii_digit)
-            {
-                i += 1;
-                while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if source[i..].starts_with("f32") {
-                    let text = source[start..i].to_owned();
-                    i += 3;
-                    Kind::Float32(text)
-                } else {
-                    Kind::Float(source[start..i].to_owned())
-                }
-            } else {
-                let end = i;
-                if i < source.len() && matches!(source.as_bytes()[i], b'i' | b'u') {
-                    i += 1;
-                    while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
-                        i += 1;
+            let ch = source[i..].chars().next().ok_or_else(|| {
+                Diagnostic::new(
+                    "E0007",
+                    "unterminated character literal",
+                    Span { start, end: i },
+                )
+            })?;
+            i += ch.len_utf8();
+            let ch = if ch == '\\' {
+                let escaped = source[i..].chars().next().ok_or_else(|| {
+                    Diagnostic::new(
+                        "E0007",
+                        "unterminated character literal",
+                        Span { start, end: i },
+                    )
+                })?;
+                i += escaped.len_utf8();
+                match escaped {
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    '0' => '\0',
+                    '\\' => '\\',
+                    '\'' => '\'',
+                    _ => {
+                        return Err(Diagnostic::new(
+                            "E0002",
+                            "invalid character escape",
+                            Span { start, end: i },
+                        ))
                     }
-                    Kind::TypedInteger(source[start..end].to_owned(), source[end..i].to_owned())
-                } else {
-                    Kind::Integer(source[start..i].to_owned())
                 }
+            } else if ch == '\'' || ch == '\n' || ch == '\r' {
+                return Err(Diagnostic::new(
+                    "E0007",
+                    "character literal must contain one character",
+                    Span { start, end: i },
+                ));
+            } else {
+                ch
+            };
+            if !source[i..].starts_with('\'') {
+                return Err(Diagnostic::new(
+                    "E0007",
+                    "character literal must contain exactly one character",
+                    Span { start, end: i },
+                ));
             }
+            i += 1;
+            Kind::Char(ch)
         } else if c == '"' {
             i += 1;
             let mut s = String::new();
@@ -198,6 +327,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     Kind::NotEqual
                 }
                 '!' => Kind::Bang,
+                '<' if source[i..].starts_with('<') => {
+                    i += 1;
+                    Kind::ShiftLeft
+                }
+                '>' if source[i..].starts_with('>') => {
+                    i += 1;
+                    Kind::ShiftRight
+                }
+                '^' => Kind::BitXor,
+                '~' => Kind::BitNot,
                 '&' if source[i..].starts_with('&') => {
                     i += 1;
                     Kind::AndAnd
@@ -206,6 +345,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     i += 1;
                     Kind::OrOr
                 }
+                '&' => Kind::BitAnd,
+                '|' => Kind::BitOr,
                 '%' => Kind::Percent,
                 '<' if source[i..].starts_with('=') => {
                     i += 1;

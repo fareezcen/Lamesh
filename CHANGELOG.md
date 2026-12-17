@@ -12,3 +12,4 @@
 - Added unary, ordering, equality, remainder and short-circuit logical operators, plus `lamesh explain`.
 - Added finite F64 and F32 literals and arithmetic, source lines, secondary labels and help in selected diagnostics.
 - Added signed and unsigned integer types from 8 to 128 bits, explicit suffixes and checked arithmetic.
+- Added Char literals, scientific notation, numeric separators and bases, bitwise and shift operators, and operand labels for type mismatches.

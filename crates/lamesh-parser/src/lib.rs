@@ -17,6 +17,7 @@ pub struct Function {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     String,
+    Char,
     I8,
     I16,
     I32,
@@ -112,6 +113,11 @@ impl Type {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
     And,
     Or,
     NotEqual,
@@ -130,10 +136,12 @@ pub enum BinOp {
 pub enum UnaryOp {
     Neg,
     Not,
+    BitNot,
 }
 #[derive(Debug)]
 pub enum Expr {
     String(String, Span),
+    Char(char, Span),
     Integer(i64, Span),
     TypedInteger(IntValue, Span),
     Float(u64, Span),
@@ -147,7 +155,8 @@ pub enum Expr {
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Self::String(_, s)
+            Self::Char(_, s)
+            | Self::String(_, s)
             | Self::Integer(_, s)
             | Self::TypedInteger(_, s)
             | Self::Float(_, s)
@@ -219,6 +228,7 @@ impl Parser<'_> {
         let (name, span) = self.ident()?;
         match name.as_str() {
             "String" => Ok(Type::String),
+            "Char" => Ok(Type::Char),
             "I8" => Ok(Type::I8),
             "I16" => Ok(Type::I16),
             "I32" => Ok(Type::I32),
@@ -277,6 +287,7 @@ impl Parser<'_> {
                 let (ty, ts) = self.ident()?;
                 let ty = match ty.as_str() {
                     "String" => Type::String,
+                    "Char" => Type::Char,
                     "I8" => Type::I8,
                     "I16" => Type::I16,
                     "I32" => Type::I32,
@@ -331,12 +342,12 @@ impl Parser<'_> {
     fn expr(&mut self, min_bp: u8) -> Result<Expr, Diagnostic> {
         let t = self.current().clone();
         let left = match t.kind {
-            Kind::Minus | Kind::Bang => {
+            Kind::Minus | Kind::Bang | Kind::BitNot => {
                 self.pos += 1;
-                let op = if t.kind == Kind::Minus {
-                    UnaryOp::Neg
-                } else {
-                    UnaryOp::Not
+                let op = match t.kind {
+                    Kind::Minus => UnaryOp::Neg,
+                    Kind::Bang => UnaryOp::Not,
+                    _ => UnaryOp::BitNot,
                 };
                 if op == UnaryOp::Neg {
                     if let Kind::TypedInteger(ref digits, ref suffix) = self.current().kind {
@@ -367,7 +378,7 @@ impl Parser<'_> {
                         }
                     }
                 }
-                let operand = self.expr(9)?;
+                let operand = self.expr(13)?;
                 let span = Span {
                     start: t.span.start,
                     end: operand.span().end,
@@ -400,6 +411,10 @@ impl Parser<'_> {
                 } else {
                     Expr::Name(s, t.span)
                 }
+            }
+            Kind::Char(c) => {
+                self.pos += 1;
+                Expr::Char(c, t.span)
             }
             Kind::String(s) => {
                 self.pos += 1;
@@ -457,17 +472,22 @@ impl Parser<'_> {
             let (op, bp) = match self.current().kind {
                 Kind::OrOr => (BinOp::Or, 1),
                 Kind::AndAnd => (BinOp::And, 2),
-                Kind::EqualEqual => (BinOp::Equal, 3),
-                Kind::NotEqual => (BinOp::NotEqual, 3),
-                Kind::Less => (BinOp::Less, 4),
-                Kind::LessEqual => (BinOp::LessEqual, 4),
-                Kind::Greater => (BinOp::Greater, 4),
-                Kind::GreaterEqual => (BinOp::GreaterEqual, 4),
-                Kind::Plus => (BinOp::Add, 5),
-                Kind::Minus => (BinOp::Sub, 5),
-                Kind::Star => (BinOp::Mul, 7),
-                Kind::Slash => (BinOp::Div, 7),
-                Kind::Percent => (BinOp::Rem, 7),
+                Kind::BitOr => (BinOp::BitOr, 3),
+                Kind::BitXor => (BinOp::BitXor, 4),
+                Kind::BitAnd => (BinOp::BitAnd, 5),
+                Kind::EqualEqual => (BinOp::Equal, 6),
+                Kind::NotEqual => (BinOp::NotEqual, 6),
+                Kind::Less => (BinOp::Less, 7),
+                Kind::LessEqual => (BinOp::LessEqual, 7),
+                Kind::Greater => (BinOp::Greater, 7),
+                Kind::GreaterEqual => (BinOp::GreaterEqual, 7),
+                Kind::ShiftLeft => (BinOp::ShiftLeft, 8),
+                Kind::ShiftRight => (BinOp::ShiftRight, 8),
+                Kind::Plus => (BinOp::Add, 9),
+                Kind::Minus => (BinOp::Sub, 9),
+                Kind::Star => (BinOp::Mul, 11),
+                Kind::Slash => (BinOp::Div, 11),
+                Kind::Percent => (BinOp::Rem, 11),
                 _ => break,
             };
             if bp < min_bp {

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     String(String),
+    Char(char),
     Integer(i64),
     TypedInteger(IntValue),
     Float(u64),
@@ -87,6 +88,11 @@ fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
         {
             Some(Type::Bool)
         }
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
+            if left.is_integer() && left == right =>
+        {
+            Some(left)
+        }
         BinOp::Equal | BinOp::NotEqual if left == right => Some(Type::Bool),
         _ => None,
     }
@@ -101,6 +107,7 @@ struct Lower {
 impl Lower {
     fn expr(&mut self, e: &Expr) -> Result<(Operand, Type), Diagnostic> {
         match e {
+            Expr::Char(c, _) => Ok((Operand::Char(*c), Type::Char)),
             Expr::String(s, _) => Ok((Operand::String(s.clone()), Type::String)),
             Expr::Integer(n, _) => Ok((Operand::Integer(*n), Type::I64)),
             Expr::TypedInteger(IntValue::I64(n), _) => Ok((Operand::Integer(*n), Type::I64)),
@@ -119,7 +126,11 @@ impl Lower {
                         Diagnostic::new("E0200", format!("unknown function {name}"), *span)
                     })?;
                 if params.len() != args.len() {
-                    return Err(Diagnostic::new("E0205", "incorrect argument count", *span));
+                    return Err(Diagnostic::new(
+                        "E0205",
+                        format!("expected {} arguments, found {}", params.len(), args.len()),
+                        *span,
+                    ));
                 }
                 let mut operands = Vec::new();
                 for (arg, expected) in args.iter().zip(params) {
@@ -147,7 +158,8 @@ impl Lower {
                 let (operand, ty) = self.expr(expr)?;
                 if !((*op == UnaryOp::Neg
                     && (ty.is_signed_integer() || matches!(ty, Type::F64 | Type::F32)))
-                    || (*op == UnaryOp::Not && ty == Type::Bool))
+                    || (*op == UnaryOp::Not && ty == Type::Bool)
+                    || (*op == UnaryOp::BitNot && ty.is_integer()))
                 {
                     return Err(Diagnostic::new(
                         "E0203",
@@ -218,7 +230,9 @@ impl Lower {
                         "E0203",
                         format!("invalid operands {lt:?} and {rt:?} for {op:?}"),
                         *span,
-                    )
+                    ).with_label(l.span(), format!("left operand has type {lt:?}"))
+                     .with_label(r.span(), format!("right operand has type {rt:?}"))
+                     .with_help("use operands compatible with this operator; numeric types do not convert implicitly")
                 })?;
                 let dst = self.locals;
                 self.locals += 1;
@@ -445,6 +459,7 @@ fn invalid() -> Diagnostic {
 }
 fn operand_type(op: &Operand, locals: &[Option<Type>]) -> Result<Type, Diagnostic> {
     match op {
+        Operand::Char(_) => Ok(Type::Char),
         Operand::String(_) => Ok(Type::String),
         Operand::Integer(_) => Ok(Type::I64),
         Operand::TypedInteger(n) if n.ty() != Type::I64 => Ok(n.ty()),
@@ -529,7 +544,8 @@ fn validate_code(
                 let ty = operand_type(operand, &locals)?;
                 if !((*op == UnaryOp::Neg
                     && (ty.is_signed_integer() || matches!(ty, Type::F64 | Type::F32)))
-                    || (*op == UnaryOp::Not && ty == Type::Bool))
+                    || (*op == UnaryOp::Not && ty == Type::Bool)
+                    || (*op == UnaryOp::BitNot && ty.is_integer()))
                 {
                     return Err(invalid());
                 }
