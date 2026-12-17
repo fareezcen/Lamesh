@@ -1,4 +1,4 @@
-//! Typed forward-control-flow LIR, lowering and validation.
+//! Typed control-flow LIR, lowering and validation.
 use lamesh_parser::{BinOp, Expr, Program as Ast, Stmt, Type};
 use lamesh_source::{Diagnostic, Span};
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
     }
 }
 struct Lower {
-    names: HashMap<String, (usize, Type)>,
+    names: HashMap<String, (usize, Type, bool)>,
     instructions: Vec<Instruction>,
     locals: usize,
 }
@@ -57,7 +57,7 @@ impl Lower {
             Expr::Name(n, span) => self
                 .names
                 .get(n)
-                .map(|(i, t)| (Operand::Local(*i), *t))
+                .map(|(i, t, _)| (Operand::Local(*i), *t))
                 .ok_or_else(|| Diagnostic::new("E0200", format!("unknown name {n}"), *span)),
             Expr::Binary(l, op, r, span) => {
                 let (left, lt) = self.expr(l)?;
@@ -88,6 +88,7 @@ impl Lower {
                 Stmt::Let {
                     name,
                     span,
+                    mutable,
                     ty,
                     value,
                 } => {
@@ -108,8 +109,54 @@ impl Lower {
                     }
                     let i = self.locals;
                     self.locals += 1;
-                    self.names.insert(name.clone(), (i, *ty));
+                    self.names.insert(name.clone(), (i, *ty, *mutable));
                     self.instructions.push(Instruction::Store(i, op));
+                }
+                Stmt::Assign { name, span, value } => {
+                    let (index, ty, mutable) = *self.names.get(name).ok_or_else(|| {
+                        Diagnostic::new("E0200", format!("unknown name {name}"), *span)
+                    })?;
+                    if !mutable {
+                        return Err(Diagnostic::new(
+                            "E0204",
+                            "cannot assign to an immutable binding",
+                            *span,
+                        ));
+                    }
+                    let (operand, actual) = self.expr(value)?;
+                    if ty != actual {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            format!("expected {ty:?}, found {actual:?}"),
+                            value.span(),
+                        ));
+                    }
+                    self.instructions.push(Instruction::Store(index, operand));
+                }
+                Stmt::While { condition, body } => {
+                    let start = self.instructions.len();
+                    let (operand, ty) = self.expr(condition)?;
+                    if ty != Type::Bool {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "while condition must be Bool",
+                            condition.span(),
+                        ));
+                    }
+                    let branch = self.instructions.len();
+                    self.instructions.push(Instruction::BranchFalse {
+                        condition: operand,
+                        target: 0,
+                    });
+                    let outer_names = self.names.clone();
+                    self.statements(body)?;
+                    self.names = outer_names;
+                    self.instructions.push(Instruction::Jump(start));
+                    let end = self.instructions.len();
+                    if let Instruction::BranchFalse { target, .. } = &mut self.instructions[branch]
+                    {
+                        *target = end;
+                    }
                 }
                 Stmt::Print(e) => {
                     let (op, _) = self.expr(e)?;
@@ -196,10 +243,14 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
     let len = p.instructions.len();
     let mut states: Vec<Option<Vec<Option<Type>>>> = vec![None; len + 1];
     states[0] = Some(vec![None; p.locals]);
-    for (pc, ins) in p.instructions.iter().enumerate() {
+    let mut queue = std::collections::VecDeque::from([0]);
+    while let Some(pc) = queue.pop_front() {
+        if pc == len {
+            continue;
+        }
         let mut locals = states[pc].clone().ok_or_else(invalid)?;
         let mut successors = vec![pc + 1];
-        match ins {
+        match &p.instructions[pc] {
             Instruction::Store(i, op) => {
                 let ty = operand_type(op, &locals)?;
                 write_local(&mut locals, *i, ty)?;
@@ -223,30 +274,39 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
                 operand_type(op, &locals)?;
             }
             Instruction::BranchFalse { condition, target } => {
-                if operand_type(condition, &locals)? != Type::Bool || *target <= pc || *target > len
-                {
+                if operand_type(condition, &locals)? != Type::Bool || *target > len {
                     return Err(invalid());
                 }
                 successors.push(*target);
             }
             Instruction::Jump(target) => {
-                if *target <= pc || *target > len {
+                if *target > len {
                     return Err(invalid());
                 }
                 successors = vec![*target];
             }
         }
         for next in successors {
-            if let Some(existing) = &mut states[next] {
+            let changed = if let Some(existing) = &mut states[next] {
+                let mut changed = false;
                 for (current, incoming) in existing.iter_mut().zip(&locals) {
-                    if *current != *incoming {
+                    if current.is_some() && *current != *incoming {
                         *current = None;
+                        changed = true;
                     }
                 }
+                changed
             } else {
                 states[next] = Some(locals.clone());
+                true
+            };
+            if changed {
+                queue.push_back(next);
             }
         }
+    }
+    if states[..len].iter().any(Option::is_none) {
+        return Err(invalid());
     }
     Ok(())
 }

@@ -12,6 +12,8 @@ pub enum Kind {
     EqualEqual,
     Less,
     String(String),
+    While,
+    Mut,
     If,
     Else,
     Fn,
@@ -80,6 +82,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             match &source[start..i] {
                 "fn" => Kind::Fn,
+                "while" => Kind::While,
+                "mut" => Kind::Mut,
                 "if" => Kind::If,
                 "else" => Kind::Else,
                 "let" => Kind::Let,

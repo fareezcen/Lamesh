@@ -44,10 +44,20 @@ pub enum Stmt {
     Let {
         name: String,
         span: Span,
+        mutable: bool,
         ty: Type,
         value: Expr,
     },
     Print(Expr),
+    Assign {
+        name: String,
+        span: Span,
+        value: Expr,
+    },
+    While {
+        condition: Expr,
+        body: Vec<Stmt>,
+    },
     If {
         condition: Expr,
         then_block: Vec<Stmt>,
@@ -87,7 +97,12 @@ impl Parser<'_> {
         self.take(Kind::LBrace)?;
         let mut statements = Vec::new();
         while self.current().kind != Kind::RBrace {
-            if self.current().kind == Kind::If {
+            if self.current().kind == Kind::While {
+                self.take(Kind::While)?;
+                let condition = self.expr(0)?;
+                let body = self.block()?;
+                statements.push(Stmt::While { condition, body });
+            } else if self.current().kind == Kind::If {
                 self.take(Kind::If)?;
                 let condition = self.expr(0)?;
                 let then_block = self.block()?;
@@ -104,6 +119,12 @@ impl Parser<'_> {
                 });
             } else if self.current().kind == Kind::Let {
                 self.take(Kind::Let)?;
+                let mutable = if self.current().kind == Kind::Mut {
+                    self.take(Kind::Mut)?;
+                    true
+                } else {
+                    false
+                };
                 let (name, span) = self.ident()?;
                 self.take(Kind::Colon)?;
                 let (ty, ts) = self.ident()?;
@@ -119,23 +140,31 @@ impl Parser<'_> {
                 statements.push(Stmt::Let {
                     name,
                     span,
+                    mutable,
                     ty,
                     value,
                 });
             } else {
                 let (name, span) = self.ident()?;
-                if name != "print" {
-                    return Err(Diagnostic::new(
-                        "E0102",
-                        "expected print or statement",
-                        span,
-                    ));
+                if self.current().kind == Kind::Equal {
+                    self.take(Kind::Equal)?;
+                    let value = self.expr(0)?;
+                    self.take(Kind::Semicolon)?;
+                    statements.push(Stmt::Assign { name, span, value });
+                } else {
+                    if name != "print" {
+                        return Err(Diagnostic::new(
+                            "E0102",
+                            "expected print or assignment",
+                            span,
+                        ));
+                    }
+                    self.take(Kind::LParen)?;
+                    let value = self.expr(0)?;
+                    self.take(Kind::RParen)?;
+                    self.take(Kind::Semicolon)?;
+                    statements.push(Stmt::Print(value));
                 }
-                self.take(Kind::LParen)?;
-                let value = self.expr(0)?;
-                self.take(Kind::RParen)?;
-                self.take(Kind::Semicolon)?;
-                statements.push(Stmt::Print(value));
             }
         }
         self.take(Kind::RBrace)?;

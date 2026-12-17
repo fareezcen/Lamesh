@@ -61,10 +61,6 @@ fn rejects_bad_targets_and_non_boolean_branches() {
     for program in [
         Program {
             locals: 0,
-            instructions: vec![Instruction::Jump(0)],
-        },
-        Program {
-            locals: 0,
             instructions: vec![Instruction::Jump(2)],
         },
         Program {
