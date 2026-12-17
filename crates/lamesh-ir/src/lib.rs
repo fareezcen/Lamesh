@@ -20,6 +20,13 @@ pub enum Instruction {
         span: Span,
     },
     Print(Operand),
+    Call {
+        dst: usize,
+        function: usize,
+        args: Vec<Operand>,
+        span: Span,
+    },
+    Return(Operand),
     BranchFalse {
         condition: Operand,
         target: usize,
@@ -28,6 +35,14 @@ pub enum Instruction {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
+    pub locals: usize,
+    pub instructions: Vec<Instruction>,
+    pub functions: Vec<Function>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    pub params: Vec<Type>,
+    pub result: Type,
     pub locals: usize,
     pub instructions: Vec<Instruction>,
 }
@@ -47,6 +62,8 @@ struct Lower {
     names: HashMap<String, (usize, Type, bool)>,
     instructions: Vec<Instruction>,
     locals: usize,
+    signatures: HashMap<String, (usize, Vec<Type>, Type)>,
+    result: Option<Type>,
 }
 impl Lower {
     fn expr(&mut self, e: &Expr) -> Result<(Operand, Type), Diagnostic> {
@@ -59,6 +76,36 @@ impl Lower {
                 .get(n)
                 .map(|(i, t, _)| (Operand::Local(*i), *t))
                 .ok_or_else(|| Diagnostic::new("E0200", format!("unknown name {n}"), *span)),
+            Expr::Call(name, args, span) => {
+                let (index, params, result) =
+                    self.signatures.get(name).cloned().ok_or_else(|| {
+                        Diagnostic::new("E0200", format!("unknown function {name}"), *span)
+                    })?;
+                if params.len() != args.len() {
+                    return Err(Diagnostic::new("E0205", "incorrect argument count", *span));
+                }
+                let mut operands = Vec::new();
+                for (arg, expected) in args.iter().zip(params) {
+                    let (operand, actual) = self.expr(arg)?;
+                    if actual != expected {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            format!("expected {expected:?}, found {actual:?}"),
+                            arg.span(),
+                        ));
+                    }
+                    operands.push(operand);
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Call {
+                    dst,
+                    function: index,
+                    args: operands,
+                    span: *span,
+                });
+                Ok((Operand::Local(dst), result))
+            }
             Expr::Binary(l, op, r, span) => {
                 let (left, lt) = self.expr(l)?;
                 let (right, rt) = self.expr(r)?;
@@ -111,6 +158,20 @@ impl Lower {
                     self.locals += 1;
                     self.names.insert(name.clone(), (i, *ty, *mutable));
                     self.instructions.push(Instruction::Store(i, op));
+                }
+                Stmt::Return(expr) => {
+                    let result = self.result.ok_or_else(|| {
+                        Diagnostic::new("E0206", "main cannot return a value", expr.span())
+                    })?;
+                    let (operand, actual) = self.expr(expr)?;
+                    if actual != result {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            format!("expected {result:?}, found {actual:?}"),
+                            expr.span(),
+                        ));
+                    }
+                    self.instructions.push(Instruction::Return(operand));
                 }
                 Stmt::Assign { name, span, value } => {
                     let (index, ty, mutable) = *self.names.get(name).ok_or_else(|| {
@@ -202,17 +263,68 @@ impl Lower {
 }
 /// Resolve names, check types, and lower to validated LIR.
 pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
+    let mut signatures = HashMap::new();
+    for (index, function) in ast.functions.iter().enumerate() {
+        let sig = (
+            index,
+            function.params.iter().map(|p| p.2).collect(),
+            function.result,
+        );
+        if signatures.insert(function.name.clone(), sig).is_some() {
+            return Err(Diagnostic::new(
+                "E0202",
+                "duplicate function",
+                function.span,
+            ));
+        }
+    }
+    let mut functions = Vec::new();
+    for function in &ast.functions {
+        let mut lower = Lower {
+            names: HashMap::new(),
+            instructions: Vec::new(),
+            locals: 0,
+            signatures: signatures.clone(),
+            result: Some(function.result),
+        };
+        for (name, span, ty) in &function.params {
+            if lower
+                .names
+                .insert(name.clone(), (lower.locals, *ty, false))
+                .is_some()
+            {
+                return Err(Diagnostic::new("E0202", "duplicate parameter", *span));
+            }
+            lower.locals += 1;
+        }
+        lower.statements(&function.body)?;
+        functions.push(Function {
+            params: function.params.iter().map(|p| p.2).collect(),
+            result: function.result,
+            locals: lower.locals,
+            instructions: lower.instructions,
+        });
+    }
     let mut lower = Lower {
         names: HashMap::new(),
         instructions: Vec::new(),
         locals: 0,
+        signatures,
+        result: None,
     };
     lower.statements(&ast.statements)?;
     let p = Program {
         locals: lower.locals,
         instructions: lower.instructions,
+        functions,
     };
-    validate(&p)?;
+    validate(&p).map_err(|_| {
+        Diagnostic::new(
+            "E0206",
+            "invalid function control flow or missing return",
+            Span { start: 0, end: 0 },
+        )
+    })?;
     Ok(p)
 }
 fn invalid() -> Diagnostic {
@@ -240,9 +352,35 @@ fn write_local(locals: &mut [Option<Type>], i: usize, ty: Type) -> Result<(), Di
 }
 /// Reject invalid reads, writes, and type combinations before execution.
 pub fn validate(p: &Program) -> Result<(), Diagnostic> {
-    let len = p.instructions.len();
+    validate_code(&p.instructions, p.locals, &[], None, &p.functions)?;
+    for function in &p.functions {
+        validate_code(
+            &function.instructions,
+            function.locals,
+            &function.params,
+            Some(function.result),
+            &p.functions,
+        )?;
+    }
+    Ok(())
+}
+fn validate_code(
+    instructions: &[Instruction],
+    local_count: usize,
+    params: &[Type],
+    result: Option<Type>,
+    functions: &[Function],
+) -> Result<(), Diagnostic> {
+    if params.len() > local_count {
+        return Err(invalid());
+    }
+    let len = instructions.len();
     let mut states: Vec<Option<Vec<Option<Type>>>> = vec![None; len + 1];
-    states[0] = Some(vec![None; p.locals]);
+    let mut initial = vec![None; local_count];
+    for (slot, ty) in initial.iter_mut().zip(params) {
+        *slot = Some(*ty);
+    }
+    states[0] = Some(initial);
     let mut queue = std::collections::VecDeque::from([0]);
     while let Some(pc) = queue.pop_front() {
         if pc == len {
@@ -250,7 +388,7 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
         }
         let mut locals = states[pc].clone().ok_or_else(invalid)?;
         let mut successors = vec![pc + 1];
-        match &p.instructions[pc] {
+        match &instructions[pc] {
             Instruction::Store(i, op) => {
                 let ty = operand_type(op, &locals)?;
                 write_local(&mut locals, *i, ty)?;
@@ -269,6 +407,29 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
                 )
                 .ok_or_else(invalid)?;
                 write_local(&mut locals, *dst, ty)?;
+            }
+            Instruction::Call {
+                dst,
+                function,
+                args,
+                ..
+            } => {
+                let f = functions.get(*function).ok_or_else(invalid)?;
+                if args.len() != f.params.len() {
+                    return Err(invalid());
+                }
+                for (arg, ty) in args.iter().zip(&f.params) {
+                    if operand_type(arg, &locals)? != *ty {
+                        return Err(invalid());
+                    }
+                }
+                write_local(&mut locals, *dst, f.result)?;
+            }
+            Instruction::Return(op) => {
+                if Some(operand_type(op, &locals)?) != result {
+                    return Err(invalid());
+                }
+                successors.clear();
             }
             Instruction::Print(op) => {
                 operand_type(op, &locals)?;
@@ -305,7 +466,7 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
             }
         }
     }
-    if states[..len].iter().any(Option::is_none) {
+    if result.is_some() && states[len].is_some() {
         return Err(invalid());
     }
     Ok(())
@@ -316,6 +477,7 @@ mod tests {
     #[test]
     fn rejects_out_of_range_destination() {
         let p = Program {
+            functions: vec![],
             locals: 0,
             instructions: vec![Instruction::Store(0, Operand::String("x".into()))],
         };

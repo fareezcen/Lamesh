@@ -55,6 +55,7 @@ fn invalid_literals_and_runtime_arithmetic_report_codes() {
 #[test]
 fn interpreter_rejects_ill_typed_lir() {
     let program = Program {
+        functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Binary {
             dst: 0,

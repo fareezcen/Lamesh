@@ -41,6 +41,7 @@ fn invalid_condition_is_rejected() {
 #[test]
 fn rejects_uninitialized_local_on_one_branch() {
     let program = Program {
+        functions: vec![],
         locals: 1,
         instructions: vec![
             Instruction::BranchFalse {
@@ -60,10 +61,12 @@ fn rejects_uninitialized_local_on_one_branch() {
 fn rejects_bad_targets_and_non_boolean_branches() {
     for program in [
         Program {
+            functions: vec![],
             locals: 0,
             instructions: vec![Instruction::Jump(2)],
         },
         Program {
+            functions: vec![],
             locals: 0,
             instructions: vec![Instruction::BranchFalse {
                 condition: Operand::Integer(1),

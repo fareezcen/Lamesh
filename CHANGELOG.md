@@ -8,3 +8,4 @@
 - Added I64 and Bool, typed binary expressions, checked arithmetic and LIR type validation.
 - Added if/else statements and control-flow-aware LIR validation.
 - Added mutable bindings, assignment, while loops and validation of cyclic control flow.
+- Added typed functions, calls, return statements, recursion, and isolated interpreter frames.

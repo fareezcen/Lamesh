@@ -4,6 +4,15 @@ use lamesh_source::{Diagnostic, Span};
 #[derive(Debug)]
 pub struct Program {
     pub statements: Vec<Stmt>,
+    pub functions: Vec<Function>,
+}
+#[derive(Debug)]
+pub struct Function {
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<(String, Span, Type)>,
+    pub result: Type,
+    pub body: Vec<Stmt>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -26,6 +35,7 @@ pub enum Expr {
     Integer(i64, Span),
     Bool(bool, Span),
     Name(String, Span),
+    Call(String, Vec<Expr>, Span),
     Binary(Box<Expr>, BinOp, Box<Expr>, Span),
 }
 impl Expr {
@@ -35,6 +45,7 @@ impl Expr {
             | Self::Integer(_, s)
             | Self::Bool(_, s)
             | Self::Name(_, s)
+            | Self::Call(_, _, s)
             | Self::Binary(_, _, _, s) => *s,
         }
     }
@@ -49,6 +60,7 @@ pub enum Stmt {
         value: Expr,
     },
     Print(Expr),
+    Return(Expr),
     Assign {
         name: String,
         span: Span,
@@ -93,11 +105,25 @@ impl Parser<'_> {
             Err(Diagnostic::new("E0100", "expected identifier", t.span))
         }
     }
+    fn ty(&mut self) -> Result<Type, Diagnostic> {
+        let (name, span) = self.ident()?;
+        match name.as_str() {
+            "String" => Ok(Type::String),
+            "I64" => Ok(Type::I64),
+            "Bool" => Ok(Type::Bool),
+            _ => Err(Diagnostic::new("E0201", "unsupported type", span)),
+        }
+    }
     fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
         self.take(Kind::LBrace)?;
         let mut statements = Vec::new();
         while self.current().kind != Kind::RBrace {
-            if self.current().kind == Kind::While {
+            if self.current().kind == Kind::Return {
+                self.take(Kind::Return)?;
+                let value = self.expr(0)?;
+                self.take(Kind::Semicolon)?;
+                statements.push(Stmt::Return(value));
+            } else if self.current().kind == Kind::While {
                 self.take(Kind::While)?;
                 let condition = self.expr(0)?;
                 let body = self.block()?;
@@ -175,7 +201,30 @@ impl Parser<'_> {
         let mut left = match t.kind {
             Kind::Ident(s) => {
                 self.pos += 1;
-                Expr::Name(s, t.span)
+                if self.current().kind == Kind::LParen {
+                    self.take(Kind::LParen)?;
+                    let mut args = Vec::new();
+                    if self.current().kind != Kind::RParen {
+                        loop {
+                            args.push(self.expr(0)?);
+                            if self.current().kind != Kind::Comma {
+                                break;
+                            }
+                            self.take(Kind::Comma)?;
+                        }
+                    }
+                    let end = self.take(Kind::RParen)?.span.end;
+                    Expr::Call(
+                        s,
+                        args,
+                        Span {
+                            start: t.span.start,
+                            end,
+                        },
+                    )
+                } else {
+                    Expr::Name(s, t.span)
+                }
             }
             Kind::String(s) => {
                 self.pos += 1;
@@ -236,16 +285,56 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
         ));
     }
     let mut p = Parser { tokens, pos: 0 };
-    p.take(Kind::Fn)?;
-    let (name, span) = p.ident()?;
-    if name != "main" {
-        return Err(Diagnostic::new("E0101", "expected main function", span));
+    let mut main = None;
+    let mut functions = Vec::new();
+    while p.current().kind != Kind::Eof {
+        p.take(Kind::Fn)?;
+        let (name, span) = p.ident()?;
+        p.take(Kind::LParen)?;
+        let mut params = Vec::new();
+        if p.current().kind != Kind::RParen {
+            loop {
+                let (param, param_span) = p.ident()?;
+                p.take(Kind::Colon)?;
+                let ty = p.ty()?;
+                params.push((param, param_span, ty));
+                if p.current().kind != Kind::Comma {
+                    break;
+                }
+                p.take(Kind::Comma)?;
+            }
+        }
+        p.take(Kind::RParen)?;
+        if name == "main" {
+            if !params.is_empty() || main.is_some() {
+                return Err(Diagnostic::new(
+                    "E0101",
+                    "main must be unique and take no arguments",
+                    span,
+                ));
+            }
+            main = Some(p.block()?);
+        } else {
+            p.take(Kind::Arrow)?;
+            let result = p.ty()?;
+            let body = p.block()?;
+            functions.push(Function {
+                name,
+                span,
+                params,
+                result,
+                body,
+            });
+        }
     }
-    p.take(Kind::LParen)?;
-    p.take(Kind::RParen)?;
-    let statements = p.block()?;
     p.take(Kind::Eof)?;
-    Ok(Program { statements })
+    let statements = main.ok_or_else(|| {
+        Diagnostic::new("E0101", "missing main function", Span { start: 0, end: 0 })
+    })?;
+    Ok(Program {
+        statements,
+        functions,
+    })
 }
 #[cfg(test)]
 mod tests {

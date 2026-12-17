@@ -12,6 +12,9 @@ pub enum Kind {
     EqualEqual,
     Less,
     String(String),
+    Return,
+    Comma,
+    Arrow,
     While,
     Mut,
     If,
@@ -82,6 +85,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             }
             match &source[start..i] {
                 "fn" => Kind::Fn,
+                "return" => Kind::Return,
                 "while" => Kind::While,
                 "mut" => Kind::Mut,
                 "if" => Kind::If,
@@ -150,6 +154,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 '{' => Kind::LBrace,
                 '}' => Kind::RBrace,
                 ':' => Kind::Colon,
+                ',' => Kind::Comma,
                 ';' => Kind::Semicolon,
                 '=' if source[i..].starts_with('=') => {
                     i += 1;
@@ -157,6 +162,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 }
                 '=' => Kind::Equal,
                 '+' => Kind::Plus,
+                '-' if source[i..].starts_with('>') => {
+                    i += 1;
+                    Kind::Arrow
+                }
                 '-' => Kind::Minus,
                 '*' => Kind::Star,
                 '/' => Kind::Slash,

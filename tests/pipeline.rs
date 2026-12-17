@@ -27,6 +27,7 @@ fn bad_syntax_is_rejected() {
 #[test]
 fn invalid_lir_is_rejected() {
     let p = Program {
+        functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Print(Operand::Local(0))],
     };

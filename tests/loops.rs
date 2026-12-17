@@ -43,11 +43,13 @@ fn assignment_and_condition_are_checked() {
 #[test]
 fn validation_handles_back_edges_and_rejects_conditional_initialization() {
     let valid = Program {
+        functions: vec![],
         locals: 0,
         instructions: vec![Instruction::Jump(0)],
     };
     assert!(lamesh::ir::validate(&valid).is_ok());
     let invalid = Program {
+        functions: vec![],
         locals: 1,
         instructions: vec![
             Instruction::BranchFalse {

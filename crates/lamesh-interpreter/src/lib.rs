@@ -45,13 +45,31 @@ fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Dia
 /// Validate and execute LIR, collecting print output.
 pub fn execute(program: &Program) -> Result<String, Diagnostic> {
     ir::validate(program)?;
-    let mut locals = vec![None; program.locals];
+    struct Frame {
+        function: Option<usize>,
+        locals: Vec<Option<Value>>,
+        pc: usize,
+        destination: Option<usize>,
+    }
+    let mut frames = vec![Frame {
+        function: None,
+        locals: vec![None; program.locals],
+        pc: 0,
+        destination: None,
+    }];
     let mut output = String::new();
-    let mut pc = 0;
-    while pc < program.instructions.len() {
-        let ins = &program.instructions[pc];
+    loop {
+        let frame = frames.last_mut().expect("main frame exists");
+        let code = match frame.function {
+            Some(i) => &program.functions[i].instructions,
+            None => &program.instructions,
+        };
+        if frame.pc == code.len() {
+            break;
+        }
+        let ins = &code[frame.pc];
         match ins {
-            Instruction::Store(i, op) => locals[*i] = Some(value(op, &locals)),
+            Instruction::Store(i, op) => frame.locals[*i] = Some(value(op, &frame.locals)),
             Instruction::Binary {
                 dst,
                 op,
@@ -59,25 +77,63 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 right,
                 span,
             } => {
-                locals[*dst] = Some(binary(
+                frame.locals[*dst] = Some(binary(
                     *op,
-                    value(left, &locals),
-                    value(right, &locals),
+                    value(left, &frame.locals),
+                    value(right, &frame.locals),
                     *span,
                 )?);
             }
             Instruction::BranchFalse { condition, target } => {
-                if value(condition, &locals) == Value::Bool(false) {
-                    pc = *target;
+                if value(condition, &frame.locals) == Value::Bool(false) {
+                    frame.pc = *target;
                     continue;
                 }
             }
             Instruction::Jump(target) => {
-                pc = *target;
+                frame.pc = *target;
+                continue;
+            }
+            Instruction::Call {
+                dst,
+                function,
+                args,
+                span,
+            } => {
+                let vals: Vec<_> = args.iter().map(|op| value(op, &frame.locals)).collect();
+                let destination = *dst;
+                frame.pc += 1;
+                if frames.len() >= 1024 {
+                    return Err(Diagnostic::new(
+                        "E0502",
+                        "function call depth exceeded",
+                        *span,
+                    ));
+                }
+                let mut locals = vec![None; program.functions[*function].locals];
+                for (slot, val) in locals.iter_mut().zip(vals) {
+                    *slot = Some(val);
+                }
+                frames.push(Frame {
+                    function: Some(*function),
+                    locals,
+                    pc: 0,
+                    destination: Some(destination),
+                });
+                continue;
+            }
+            Instruction::Return(op) => {
+                let result = value(op, &frame.locals);
+                let destination = frame
+                    .destination
+                    .expect("validated return belongs to a function");
+                frames.pop();
+                frames.last_mut().expect("function has a caller").locals[destination] =
+                    Some(result);
                 continue;
             }
             Instruction::Print(op) => {
-                let s = match value(op, &locals) {
+                let s = match value(op, &frame.locals) {
                     Value::String(s) => s,
                     Value::Integer(i) => i.to_string(),
                     Value::Bool(b) => b.to_string(),
@@ -86,7 +142,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 output.push('\n');
             }
         }
-        pc += 1;
+        frame.pc += 1;
     }
     Ok(output)
 }
@@ -96,6 +152,7 @@ mod tests {
     #[test]
     fn executes_store_and_print_in_order() {
         let p = Program {
+            functions: vec![],
             locals: 1,
             instructions: vec![
                 Instruction::Store(0, Operand::String("hello".into())),
