@@ -6,12 +6,20 @@ pub struct Span {
     pub start: usize,
     pub end: usize,
 }
-/// A stable diagnostic code and a source location.
+/// An additional location associated with a diagnostic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    pub span: Span,
+    pub message: String,
+}
+/// A stable diagnostic code and source locations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: &'static str,
     pub message: String,
     pub span: Span,
+    pub secondary: Vec<Label>,
+    pub help: Option<String>,
 }
 impl Diagnostic {
     pub fn new(code: &'static str, message: impl Into<String>, span: Span) -> Self {
@@ -19,7 +27,22 @@ impl Diagnostic {
             code,
             message: message.into(),
             span,
+            secondary: Vec::new(),
+            help: None,
         }
+    }
+    /// Add a secondary source label.
+    pub fn with_label(mut self, span: Span, message: impl Into<String>) -> Self {
+        self.secondary.push(Label {
+            span,
+            message: message.into(),
+        });
+        self
+    }
+    /// Add guidance where a correction is known.
+    pub fn with_help(mut self, message: impl Into<String>) -> Self {
+        self.help = Some(message.into());
+        self
     }
     /// Return one-based line and Unicode scalar column for a valid byte offset.
     pub fn position(&self, source: &str) -> (usize, usize) {
@@ -144,7 +167,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0003" => Some("The lexer encountered an unsupported character."),
         "E0004" => Some("A block comment is missing its closing delimiter."),
         "E0005" => Some("An integer literal is outside the I64 range."),
-        "E0006" => Some("A floating-point literal is invalid or out of F64 range."),
+        "E0006" => Some("A floating-point literal is invalid or out of range."),
         "E0100" => Some("The source does not match the expected syntax."),
         "E0101" => Some("The main function is missing or has an invalid declaration."),
         "E0102" => Some("A statement is not supported in this position."),
@@ -158,7 +181,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0400" => Some("The LIR failed validation and cannot be executed."),
         "E0500" => Some("An I64 arithmetic operation overflowed."),
         "E0501" => Some("An integer division or remainder used zero as the divisor."),
-        "E0503" => Some("An F64 operation produced a non-finite result."),
+        "E0503" => Some("A floating-point operation produced a non-finite result."),
         "E0502" => Some("The maximum function call depth was exceeded."),
         _ => None,
     }

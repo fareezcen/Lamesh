@@ -10,4 +10,4 @@
 - Added mutable bindings, assignment, while loops and validation of cyclic control flow.
 - Added typed functions, calls, return statements, recursion, and isolated interpreter frames.
 - Added unary, ordering, equality, remainder and short-circuit logical operators, plus `lamesh explain`.
-- Added finite F64 literals and arithmetic, and source lines in CLI diagnostics.
+- Added finite F64 and F32 literals and arithmetic, source lines, secondary labels and help in selected diagnostics.

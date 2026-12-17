@@ -19,6 +19,7 @@ pub enum Type {
     String,
     I64,
     F64,
+    F32,
     Bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub enum Expr {
     String(String, Span),
     Integer(i64, Span),
     Float(u64, Span),
+    Float32(u32, Span),
     Bool(bool, Span),
     Name(String, Span),
     Call(String, Vec<Expr>, Span),
@@ -59,6 +61,7 @@ impl Expr {
             Self::String(_, s)
             | Self::Integer(_, s)
             | Self::Float(_, s)
+            | Self::Float32(_, s)
             | Self::Bool(_, s)
             | Self::Name(_, s)
             | Self::Call(_, _, s)
@@ -128,6 +131,7 @@ impl Parser<'_> {
             "String" => Ok(Type::String),
             "I64" => Ok(Type::I64),
             "F64" => Ok(Type::F64),
+            "F32" => Ok(Type::F32),
             "Bool" => Ok(Type::Bool),
             _ => Err(Diagnostic::new("E0201", "unsupported type", span)),
         }
@@ -176,6 +180,7 @@ impl Parser<'_> {
                     "String" => Type::String,
                     "I64" => Type::I64,
                     "F64" => Type::F64,
+                    "F32" => Type::F32,
                     "Bool" => Type::Bool,
                     _ => return Err(Diagnostic::new("E0201", "unsupported type", ts)),
                 };
@@ -283,6 +288,16 @@ impl Parser<'_> {
             Kind::Bool(b) => {
                 self.pos += 1;
                 Expr::Bool(b, t.span)
+            }
+            Kind::Float32(s) => {
+                self.pos += 1;
+                let number: f32 = s
+                    .parse()
+                    .map_err(|_| Diagnostic::new("E0006", "invalid F32 literal", t.span))?;
+                if !number.is_finite() {
+                    return Err(Diagnostic::new("E0006", "F32 literal out of range", t.span));
+                }
+                Expr::Float32(number.to_bits(), t.span)
             }
             Kind::Float(s) => {
                 self.pos += 1;

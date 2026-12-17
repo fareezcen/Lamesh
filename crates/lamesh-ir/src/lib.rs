@@ -7,6 +7,7 @@ pub enum Operand {
     String(String),
     Integer(i64),
     Float(u64),
+    Float32(u32),
     Bool(bool),
     Local(usize),
 }
@@ -75,12 +76,22 @@ fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
         {
             Some(Type::Bool)
         }
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+            if left == Type::F32 && right == Type::F32 =>
+        {
+            Some(Type::F32)
+        }
+        BinOp::Less | BinOp::LessEqual | BinOp::Greater | BinOp::GreaterEqual
+            if left == Type::F32 && right == Type::F32 =>
+        {
+            Some(Type::Bool)
+        }
         BinOp::Equal | BinOp::NotEqual if left == right => Some(Type::Bool),
         _ => None,
     }
 }
 struct Lower {
-    names: HashMap<String, (usize, Type, bool)>,
+    names: HashMap<String, (usize, Type, bool, Span)>,
     instructions: Vec<Instruction>,
     locals: usize,
     signatures: HashMap<String, (usize, Vec<Type>, Type)>,
@@ -92,11 +103,12 @@ impl Lower {
             Expr::String(s, _) => Ok((Operand::String(s.clone()), Type::String)),
             Expr::Integer(n, _) => Ok((Operand::Integer(*n), Type::I64)),
             Expr::Float(bits, _) => Ok((Operand::Float(*bits), Type::F64)),
+            Expr::Float32(bits, _) => Ok((Operand::Float32(*bits), Type::F32)),
             Expr::Bool(b, _) => Ok((Operand::Bool(*b), Type::Bool)),
             Expr::Name(n, span) => self
                 .names
                 .get(n)
-                .map(|(i, t, _)| (Operand::Local(*i), *t))
+                .map(|(i, t, _, _)| (Operand::Local(*i), *t))
                 .ok_or_else(|| Diagnostic::new("E0200", format!("unknown name {n}"), *span)),
             Expr::Call(name, args, span) => {
                 let (index, params, result) =
@@ -132,7 +144,7 @@ impl Lower {
                 let (operand, ty) = self.expr(expr)?;
                 if !matches!(
                     (op, ty),
-                    (UnaryOp::Neg, Type::I64 | Type::F64) | (UnaryOp::Not, Type::Bool)
+                    (UnaryOp::Neg, Type::I64 | Type::F64 | Type::F32) | (UnaryOp::Not, Type::Bool)
                 ) {
                     return Err(Diagnostic::new(
                         "E0203",
@@ -228,12 +240,14 @@ impl Lower {
                     ty,
                     value,
                 } => {
-                    if self.names.contains_key(name) {
+                    if let Some((_, _, _, previous)) = self.names.get(name) {
                         return Err(Diagnostic::new(
                             "E0202",
                             format!("duplicate binding {name}"),
                             *span,
-                        ));
+                        )
+                        .with_label(*previous, "first declared here")
+                        .with_help("choose a different binding name"));
                     }
                     let (op, actual) = self.expr(value)?;
                     if *ty != actual {
@@ -245,7 +259,7 @@ impl Lower {
                     }
                     let i = self.locals;
                     self.locals += 1;
-                    self.names.insert(name.clone(), (i, *ty, *mutable));
+                    self.names.insert(name.clone(), (i, *ty, *mutable, *span));
                     self.instructions.push(Instruction::Store(i, op));
                 }
                 Stmt::Return(expr) => {
@@ -263,15 +277,18 @@ impl Lower {
                     self.instructions.push(Instruction::Return(operand));
                 }
                 Stmt::Assign { name, span, value } => {
-                    let (index, ty, mutable) = *self.names.get(name).ok_or_else(|| {
-                        Diagnostic::new("E0200", format!("unknown name {name}"), *span)
-                    })?;
+                    let (index, ty, mutable, declaration) =
+                        *self.names.get(name).ok_or_else(|| {
+                            Diagnostic::new("E0200", format!("unknown name {name}"), *span)
+                        })?;
                     if !mutable {
                         return Err(Diagnostic::new(
                             "E0204",
                             "cannot assign to an immutable binding",
                             *span,
-                        ));
+                        )
+                        .with_label(declaration, "binding declared here")
+                        .with_help("use a mutable local binding if reassignment is intended"));
                     }
                     let (operand, actual) = self.expr(value)?;
                     if ty != actual {
@@ -379,7 +396,7 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         for (name, span, ty) in &function.params {
             if lower
                 .names
-                .insert(name.clone(), (lower.locals, *ty, false))
+                .insert(name.clone(), (lower.locals, *ty, false, *span))
                 .is_some()
             {
                 return Err(Diagnostic::new("E0202", "duplicate parameter", *span));
@@ -427,6 +444,8 @@ fn operand_type(op: &Operand, locals: &[Option<Type>]) -> Result<Type, Diagnosti
     match op {
         Operand::String(_) => Ok(Type::String),
         Operand::Integer(_) => Ok(Type::I64),
+        Operand::Float32(bits) if f32::from_bits(*bits).is_finite() => Ok(Type::F32),
+        Operand::Float32(_) => Err(invalid()),
         Operand::Float(bits) if f64::from_bits(*bits).is_finite() => Ok(Type::F64),
         Operand::Float(_) => Err(invalid()),
         Operand::Bool(_) => Ok(Type::Bool),
@@ -505,7 +524,7 @@ fn validate_code(
                 let ty = operand_type(operand, &locals)?;
                 if !matches!(
                     (op, ty),
-                    (UnaryOp::Neg, Type::I64 | Type::F64) | (UnaryOp::Not, Type::Bool)
+                    (UnaryOp::Neg, Type::I64 | Type::F64 | Type::F32) | (UnaryOp::Not, Type::Bool)
                 ) {
                     return Err(invalid());
                 }

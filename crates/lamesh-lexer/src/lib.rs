@@ -5,6 +5,7 @@ pub enum Kind {
     Ident(String),
     Integer(String),
     Float(String),
+    Float32(String),
     Bool(bool),
     Bang,
     AndAnd,
@@ -117,7 +118,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
                     i += 1;
                 }
-                Kind::Float(source[start..i].to_owned())
+                if source[i..].starts_with("f32") {
+                    let text = source[start..i].to_owned();
+                    i += 3;
+                    Kind::Float32(text)
+                } else {
+                    Kind::Float(source[start..i].to_owned())
+                }
             } else {
                 Kind::Integer(source[start..i].to_owned())
             }

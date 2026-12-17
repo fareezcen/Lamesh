@@ -56,6 +56,17 @@ fn main() -> ExitCode {
             if let Some(text) = source.line(line) {
                 eprintln!(" {line} | {text}");
             }
+            for label in &e.secondary {
+                if let Some((line, col)) = source.position(label.span.start) {
+                    eprintln!(" ::: {}:{line}:{col}: {}", source.name(), label.message);
+                    if let Some(text) = source.line(line) {
+                        eprintln!(" {line} | {text}");
+                    }
+                }
+            }
+            if let Some(help) = &e.help {
+                eprintln!("help: {help}");
+            }
             ExitCode::FAILURE
         }
     }

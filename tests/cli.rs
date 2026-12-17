@@ -31,3 +31,24 @@ fn diagnostics_include_unicode_source_context() {
     assert!(stderr.contains(":2:9"));
     assert!(stderr.contains("2 |   print(猫);"));
 }
+#[test]
+fn diagnostics_include_secondary_label_and_help() {
+    let path =
+        std::env::temp_dir().join(format!("lamesh-cli-{}-duplicate.lmsh", std::process::id()));
+    std::fs::write(
+        &path,
+        "fn main() {\n let nama: I64 = 1;\n let nama: I64 = 2;\n}\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_lamesh"))
+        .arg("check")
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(stderr.contains("E0202"));
+    assert!(stderr.contains(":2:6: first declared here"));
+    assert!(stderr.contains("help: choose a different binding name"));
+}

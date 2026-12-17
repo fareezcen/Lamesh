@@ -73,3 +73,27 @@ fn ir_rejects_nonfinite_operands_and_type_mismatch() {
         );
     }
 }
+#[test]
+fn f32_values_are_typed_and_checked() {
+    let src = "fn twice(x: F32) -> F32 { return x * 2.0f32; } fn main() { let n: F32 = twice(1.25f32); print(n); print(-0.0f32 == 0.0f32); }";
+    assert_eq!(lamesh::run(src).unwrap(), "2.5\ntrue\n");
+    assert_eq!(
+        lamesh::compile("fn main() { print(1.0f32 + 2.0); }")
+            .unwrap_err()
+            .code,
+        "E0203"
+    );
+    assert_eq!(
+        lamesh::run("fn main() { print(1.0f32 / 0.0f32); }")
+            .unwrap_err()
+            .code,
+        "E0501"
+    );
+    let big = format!("1{}.0f32", "0".repeat(30));
+    assert_eq!(
+        lamesh::run(&format!("fn main() {{ print({big} * {big}); }}"))
+            .unwrap_err()
+            .code,
+        "E0503"
+    );
+}
