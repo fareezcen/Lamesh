@@ -14,3 +14,4 @@
 - Added signed and unsigned integer types from 8 to 128 bits, explicit suffixes and checked arithmetic.
 - Added Char literals, scientific notation, numeric separators and bases, bitwise and shift operators, and operand labels for type mismatches.
 - Added nested arrays and tuples, typed construction, indexing, and tuple field access.
+- Added typed empty arrays, composite printing, structs and unit enum variants.

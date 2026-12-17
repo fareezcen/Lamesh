@@ -5,6 +5,20 @@ use lamesh_source::{Diagnostic, Span};
 pub struct Program {
     pub statements: Vec<Stmt>,
     pub functions: Vec<Function>,
+    pub declarations: Vec<Declaration>,
+}
+#[derive(Debug)]
+pub enum Declaration {
+    Struct {
+        name: String,
+        span: Span,
+        fields: Vec<(String, Type)>,
+    },
+    Enum {
+        name: String,
+        span: Span,
+        variants: Vec<String>,
+    },
 }
 #[derive(Debug)]
 pub struct Function {
@@ -16,6 +30,9 @@ pub struct Function {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Named(String),
+    Struct(String, Vec<(String, Type)>),
+    Enum(String, Vec<String>),
     Array(Box<Type>, usize),
     Tuple(Vec<Type>),
     String,
@@ -142,6 +159,9 @@ pub enum UnaryOp {
 }
 #[derive(Debug)]
 pub enum Expr {
+    Record(String, Vec<(String, Expr)>, Span),
+    Variant(String, String, Span),
+    Member(Box<Expr>, String, Span),
     Array(Vec<Expr>, Span),
     Tuple(Vec<Expr>, Span),
     Index(Box<Expr>, Box<Expr>, Span),
@@ -161,7 +181,10 @@ pub enum Expr {
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Self::Array(_, s)
+            Self::Record(_, _, s)
+            | Self::Variant(_, _, s)
+            | Self::Member(_, _, s)
+            | Self::Array(_, s)
             | Self::Tuple(_, s)
             | Self::Index(_, _, s)
             | Self::Field(_, _, s)
@@ -272,7 +295,7 @@ impl Parser<'_> {
             self.take(Kind::RParen)?;
             return Ok(Type::Tuple(items));
         }
-        let (name, span) = self.ident()?;
+        let (name, _span) = self.ident()?;
         match name.as_str() {
             "String" => Ok(Type::String),
             "Char" => Ok(Type::Char),
@@ -289,7 +312,7 @@ impl Parser<'_> {
             "F64" => Ok(Type::F64),
             "F32" => Ok(Type::F32),
             "Bool" => Ok(Type::Bool),
-            _ => Err(Diagnostic::new("E0201", "unsupported type", span)),
+            _ => Ok(Type::Named(name)),
         }
     }
     fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
@@ -416,7 +439,52 @@ impl Parser<'_> {
             }
             Kind::Ident(s) => {
                 self.pos += 1;
-                if self.current().kind == Kind::LParen {
+                if self.current().kind == Kind::ColonColon {
+                    self.take(Kind::ColonColon)?;
+                    let (variant, end) = self.ident()?;
+                    Expr::Variant(
+                        s,
+                        variant,
+                        Span {
+                            start: t.span.start,
+                            end: end.end,
+                        },
+                    )
+                } else if self.current().kind == Kind::LBrace
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(Kind::Ident(_))
+                    )
+                    && matches!(
+                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                        Some(Kind::Colon)
+                    )
+                {
+                    self.take(Kind::LBrace)?;
+                    let mut fields = Vec::new();
+                    loop {
+                        let (name, _) = self.ident()?;
+                        self.take(Kind::Colon)?;
+                        let value = self.expr(0)?;
+                        fields.push((name, value));
+                        if self.current().kind != Kind::Comma {
+                            break;
+                        }
+                        self.take(Kind::Comma)?;
+                        if self.current().kind == Kind::RBrace {
+                            break;
+                        }
+                    }
+                    let end = self.take(Kind::RBrace)?.span.end;
+                    Expr::Record(
+                        s,
+                        fields,
+                        Span {
+                            start: t.span.start,
+                            end,
+                        },
+                    )
+                } else if self.current().kind == Kind::LParen {
                     self.take(Kind::LParen)?;
                     let mut args = Vec::new();
                     if self.current().kind != Kind::RParen {
@@ -566,6 +634,15 @@ impl Parser<'_> {
             if min_bp <= 14 && self.current().kind == Kind::Dot {
                 self.take(Kind::Dot)?;
                 let token = self.current().clone();
+                if let Kind::Ident(ref name) = token.kind {
+                    self.pos += 1;
+                    let span = Span {
+                        start: left.span().start,
+                        end: token.span.end,
+                    };
+                    left = Expr::Member(Box::new(left), name.clone(), span);
+                    continue;
+                }
                 let field = if let Kind::Integer(n) = token.kind {
                     self.pos += 1;
                     n.parse::<usize>()
@@ -627,7 +704,40 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
     let mut p = Parser { tokens, pos: 0 };
     let mut main = None;
     let mut functions = Vec::new();
+    let mut declarations = Vec::new();
     while p.current().kind != Kind::Eof {
+        if p.current().kind == Kind::Struct || p.current().kind == Kind::Enum {
+            let is_struct = p.current().kind == Kind::Struct;
+            p.pos += 1;
+            let (name, span) = p.ident()?;
+            p.take(Kind::LBrace)?;
+            let mut fields = Vec::new();
+            let mut variants = Vec::new();
+            while p.current().kind != Kind::RBrace {
+                let (item, _) = p.ident()?;
+                if is_struct {
+                    p.take(Kind::Colon)?;
+                    fields.push((item, p.ty()?));
+                } else {
+                    variants.push(item);
+                }
+                if p.current().kind != Kind::Comma {
+                    break;
+                }
+                p.take(Kind::Comma)?;
+            }
+            p.take(Kind::RBrace)?;
+            declarations.push(if is_struct {
+                Declaration::Struct { name, span, fields }
+            } else {
+                Declaration::Enum {
+                    name,
+                    span,
+                    variants,
+                }
+            });
+            continue;
+        }
         p.take(Kind::Fn)?;
         let (name, span) = p.ident()?;
         p.take(Kind::LParen)?;
@@ -674,6 +784,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
     Ok(Program {
         statements,
         functions,
+        declarations,
     })
 }
 #[cfg(test)]

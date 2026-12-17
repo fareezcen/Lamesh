@@ -1,9 +1,11 @@
 //! Interpreter for validated LIR.
 use lamesh_ir::{self as ir, Instruction, Operand, Program};
-use lamesh_parser::{BinOp, IntValue, UnaryOp};
+use lamesh_parser::{BinOp, IntValue, Type, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
+    Record(String, Vec<(String, Value)>),
+    Variant(String, String),
     Array(Vec<Value>),
     Tuple(Vec<Value>),
     String(String),
@@ -32,10 +34,81 @@ fn equal_values(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Float32(a), Value::Float32(b)) => f32::from_bits(*a) == f32::from_bits(*b),
         (Value::Float(a), Value::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+        (Value::Record(a, af), Value::Record(b, bf)) => {
+            a == b
+                && af.len() == bf.len()
+                && af
+                    .iter()
+                    .zip(bf)
+                    .all(|((an, av), (bn, bv))| an == bn && equal_values(av, bv))
+        }
         (Value::Array(a), Value::Array(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_values(x, y))
         }
         _ => left == right,
+    }
+}
+fn format_value(value: &Value, nested: bool) -> String {
+    match value {
+        Value::Record(name, fields) => format!(
+            "{} {{ {} }}",
+            name,
+            fields
+                .iter()
+                .map(|(name, value)| format!("{}: {}", name, format_value(value, true)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Variant(name, variant) => format!("{name}::{variant}"),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(|v| format_value(v, true))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Tuple(values) => {
+            let mut contents = values
+                .iter()
+                .map(|v| format_value(v, true))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if values.len() == 1 {
+                contents.push(',');
+            }
+            format!("({contents})")
+        }
+        Value::String(s) => {
+            if nested {
+                format!("{s:?}")
+            } else {
+                s.clone()
+            }
+        }
+        Value::Char(c) => {
+            if nested {
+                format!("{c:?}")
+            } else {
+                c.to_string()
+            }
+        }
+        Value::Integer(n) => n.to_string(),
+        Value::TypedInteger(n) => match n {
+            IntValue::I8(n) => n.to_string(),
+            IntValue::I16(n) => n.to_string(),
+            IntValue::I32(n) => n.to_string(),
+            IntValue::I64(n) => n.to_string(),
+            IntValue::I128(n) => n.to_string(),
+            IntValue::U8(n) => n.to_string(),
+            IntValue::U16(n) => n.to_string(),
+            IntValue::U32(n) => n.to_string(),
+            IntValue::U64(n) => n.to_string(),
+            IntValue::U128(n) => n.to_string(),
+        },
+        Value::Float32(bits) => f32::from_bits(*bits).to_string(),
+        Value::Float(bits) => f64::from_bits(*bits).to_string(),
+        Value::Bool(b) => b.to_string(),
     }
 }
 fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
@@ -213,7 +286,30 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
         }
         let ins = &code[frame.pc];
         match ins {
-            Instruction::Array { dst, values } => {
+            Instruction::Record { dst, ty, values } => {
+                let Type::Struct(name, fields) = ty else {
+                    unreachable!("validated struct")
+                };
+                let fields = fields
+                    .iter()
+                    .zip(values)
+                    .map(|((name, _), operand)| (name.clone(), value(operand, &frame.locals)))
+                    .collect();
+                frame.locals[*dst] = Some(Value::Record(name.clone(), fields));
+            }
+            Instruction::Variant { dst, ty, variant } => {
+                let Type::Enum(name, variants) = ty else {
+                    unreachable!("validated enum")
+                };
+                frame.locals[*dst] = Some(Value::Variant(name.clone(), variants[*variant].clone()));
+            }
+            Instruction::Member { dst, record, field } => {
+                let Value::Record(_, fields) = value(record, &frame.locals) else {
+                    unreachable!("validated struct")
+                };
+                frame.locals[*dst] = Some(fields[*field].1.clone());
+            }
+            Instruction::Array { dst, values, .. } => {
                 frame.locals[*dst] = Some(Value::Array(
                     values.iter().map(|v| value(v, &frame.locals)).collect(),
                 ));
@@ -366,34 +462,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 continue;
             }
             Instruction::Print(op) => {
-                let s = match value(op, &frame.locals) {
-                    Value::Array(_) | Value::Tuple(_) => {
-                        return Err(Diagnostic::new(
-                            "E0506",
-                            "printing composite values is not supported",
-                            Span { start: 0, end: 0 },
-                        ))
-                    }
-                    Value::Char(c) => c.to_string(),
-                    Value::String(s) => s,
-                    Value::Integer(i) => i.to_string(),
-                    Value::TypedInteger(i) => match i {
-                        IntValue::I8(n) => n.to_string(),
-                        IntValue::I16(n) => n.to_string(),
-                        IntValue::I32(n) => n.to_string(),
-                        IntValue::I128(n) => n.to_string(),
-                        IntValue::U8(n) => n.to_string(),
-                        IntValue::U16(n) => n.to_string(),
-                        IntValue::U32(n) => n.to_string(),
-                        IntValue::U64(n) => n.to_string(),
-                        IntValue::U128(n) => n.to_string(),
-                        IntValue::I64(n) => n.to_string(),
-                    },
-
-                    Value::Float32(bits) => f32::from_bits(bits).to_string(),
-                    Value::Float(bits) => f64::from_bits(bits).to_string(),
-                    Value::Bool(b) => b.to_string(),
-                };
+                let s = format_value(&value(op, &frame.locals), false);
                 output.push_str(&s);
                 output.push('\n');
             }

@@ -30,6 +30,9 @@ pub enum Kind {
     EqualEqual,
     Less,
     String(String),
+    Struct,
+    Enum,
+    ColonColon,
     Return,
     Comma,
     Arrow,
@@ -203,6 +206,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 i += n.len_utf8();
             }
             match &source[start..i] {
+                "struct" => Kind::Struct,
+                "enum" => Kind::Enum,
                 "fn" => Kind::Fn,
                 "return" => Kind::Return,
                 "while" => Kind::While,
@@ -325,6 +330,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 ')' => Kind::RParen,
                 '{' => Kind::LBrace,
                 '}' => Kind::RBrace,
+                ':' if source[i..].starts_with(':') => {
+                    i += 1;
+                    Kind::ColonColon
+                }
                 ':' => Kind::Colon,
                 ',' => Kind::Comma,
                 ';' => Kind::Semicolon,

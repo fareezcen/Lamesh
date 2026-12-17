@@ -32,6 +32,7 @@ pub enum Instruction {
     Array {
         dst: usize,
         values: Vec<Operand>,
+        element: Type,
     },
     Tuple {
         dst: usize,
@@ -47,6 +48,21 @@ pub enum Instruction {
         dst: usize,
         tuple: Operand,
         index: usize,
+    },
+    Record {
+        dst: usize,
+        ty: Type,
+        values: Vec<Operand>,
+    },
+    Variant {
+        dst: usize,
+        ty: Type,
+        variant: usize,
+    },
+    Member {
+        dst: usize,
+        record: Operand,
+        field: usize,
     },
     Print(Operand),
     Call {
@@ -122,10 +138,180 @@ struct Lower {
     locals: usize,
     signatures: HashMap<String, (usize, Vec<Type>, Type)>,
     result: Option<Type>,
+    types: HashMap<String, Type>,
+}
+fn resolve_type(ty: &Type, types: &HashMap<String, Type>) -> Result<Type, Diagnostic> {
+    match ty {
+        Type::Named(name) => types.get(name).cloned().ok_or_else(|| {
+            Diagnostic::new(
+                "E0201",
+                format!("unknown type {name}"),
+                Span { start: 0, end: 0 },
+            )
+        }),
+        Type::Array(t, n) => Ok(Type::Array(Box::new(resolve_type(t, types)?), *n)),
+        Type::Tuple(ts) => Ok(Type::Tuple(
+            ts.iter()
+                .map(|t| resolve_type(t, types))
+                .collect::<Result<_, _>>()?,
+        )),
+        _ => Ok(ty.clone()),
+    }
 }
 impl Lower {
+    fn expr_expected(
+        &mut self,
+        expr: &Expr,
+        expected: &Type,
+    ) -> Result<(Operand, Type), Diagnostic> {
+        match (expr, expected) {
+            (Expr::Array(values, span), Type::Array(element, count)) if *count == values.len() => {
+                let mut operands = Vec::new();
+                for value in values {
+                    let (op, actual) = self.expr_expected(value, element)?;
+                    if &actual != element.as_ref() {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "array element type mismatch",
+                            value.span(),
+                        ));
+                    }
+                    operands.push(op);
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Array {
+                    dst,
+                    values: operands,
+                    element: (**element).clone(),
+                });
+                let _ = span;
+                Ok((Operand::Local(dst), expected.clone()))
+            }
+            (Expr::Tuple(values, span), Type::Tuple(types)) if values.len() == types.len() => {
+                let mut operands = Vec::new();
+                for (value, ty) in values.iter().zip(types) {
+                    let (op, actual) = self.expr_expected(value, ty)?;
+                    if &actual != ty {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "tuple field type mismatch",
+                            value.span(),
+                        ));
+                    }
+                    operands.push(op);
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Tuple {
+                    dst,
+                    values: operands,
+                });
+                let _ = span;
+                Ok((Operand::Local(dst), expected.clone()))
+            }
+            _ => self.expr(expr),
+        }
+    }
     fn expr(&mut self, e: &Expr) -> Result<(Operand, Type), Diagnostic> {
         match e {
+            Expr::Record(name, fields, span) => {
+                let ty = self.types.get(name).cloned().ok_or_else(|| {
+                    Diagnostic::new("E0201", format!("unknown type {name}"), *span)
+                })?;
+                let Type::Struct(_, schema) = &ty else {
+                    return Err(Diagnostic::new("E0203", "expected struct type", *span));
+                };
+                if fields.len() != schema.len() {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "incorrect number of struct fields",
+                        *span,
+                    ));
+                }
+                let mut operands = vec![None; schema.len()];
+                for (field, expr) in fields {
+                    let index = schema
+                        .iter()
+                        .position(|(name, _)| name == field)
+                        .ok_or_else(|| {
+                            Diagnostic::new("E0203", format!("unknown field {field}"), *span)
+                        })?;
+                    if operands[index].is_some() {
+                        return Err(Diagnostic::new(
+                            "E0202",
+                            format!("duplicate field {field}"),
+                            *span,
+                        ));
+                    }
+                    let expected = &schema[index].1;
+                    let (op, actual) = self.expr_expected(expr, expected)?;
+                    if &actual != expected {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            format!("field {field} type mismatch"),
+                            expr.span(),
+                        ));
+                    }
+                    operands[index] = Some(op);
+                }
+                let operands = operands
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| Diagnostic::new("E0203", "missing struct field", *span))?;
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Record {
+                    dst,
+                    ty: ty.clone(),
+                    values: operands,
+                });
+                Ok((Operand::Local(dst), ty))
+            }
+            Expr::Variant(name, variant, span) => {
+                let ty = self.types.get(name).cloned().ok_or_else(|| {
+                    Diagnostic::new("E0201", format!("unknown type {name}"), *span)
+                })?;
+                let Type::Enum(_, variants) = &ty else {
+                    return Err(Diagnostic::new("E0203", "expected enum type", *span));
+                };
+                let index = variants.iter().position(|v| v == variant).ok_or_else(|| {
+                    Diagnostic::new("E0200", format!("unknown variant {variant}"), *span)
+                })?;
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Variant {
+                    dst,
+                    ty: ty.clone(),
+                    variant: index,
+                });
+                Ok((Operand::Local(dst), ty))
+            }
+            Expr::Member(base, field, span) => {
+                let (record, ty) = self.expr(base)?;
+                let Type::Struct(_, fields) = ty else {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "field access requires struct",
+                        *span,
+                    ));
+                };
+                let index = fields
+                    .iter()
+                    .position(|(name, _)| name == field)
+                    .ok_or_else(|| {
+                        Diagnostic::new("E0200", format!("unknown field {field}"), *span)
+                    })?;
+                let result = fields[index].1.clone();
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Member {
+                    dst,
+                    record,
+                    field: index,
+                });
+                Ok((Operand::Local(dst), result))
+            }
             Expr::Array(values, span) => {
                 if values.is_empty() {
                     return Err(Diagnostic::new(
@@ -153,6 +339,7 @@ impl Lower {
                 self.instructions.push(Instruction::Array {
                     dst,
                     values: operands,
+                    element: elem_type.clone().expect("nonempty"),
                 });
                 Ok((
                     Operand::Local(dst),
@@ -246,7 +433,7 @@ impl Lower {
                 }
                 let mut operands = Vec::new();
                 for (arg, expected) in args.iter().zip(params) {
-                    let (operand, actual) = self.expr(arg)?;
+                    let (operand, actual) = self.expr_expected(arg, &expected)?;
                     if actual != expected {
                         return Err(Diagnostic::new(
                             "E0203",
@@ -378,8 +565,9 @@ impl Lower {
                         .with_label(*previous, "first declared here")
                         .with_help("choose a different binding name"));
                     }
-                    let (op, actual) = self.expr(value)?;
-                    if *ty != actual {
+                    let ty = resolve_type(ty, &self.types)?;
+                    let (op, actual) = self.expr_expected(value, &ty)?;
+                    if ty != actual {
                         return Err(Diagnostic::new(
                             "E0203",
                             format!("expected {ty:?}, found {actual:?}"),
@@ -396,7 +584,7 @@ impl Lower {
                     let result = self.result.clone().ok_or_else(|| {
                         Diagnostic::new("E0206", "main cannot return a value", expr.span())
                     })?;
-                    let (operand, actual) = self.expr(expr)?;
+                    let (operand, actual) = self.expr_expected(expr, &result)?;
                     if actual != result {
                         return Err(Diagnostic::new(
                             "E0203",
@@ -420,7 +608,7 @@ impl Lower {
                         .with_label(declaration, "binding declared here")
                         .with_help("use a mutable local binding if reassignment is intended"));
                     }
-                    let (operand, actual) = self.expr(value)?;
+                    let (operand, actual) = self.expr_expected(value, &ty)?;
                     if ty != actual {
                         return Err(Diagnostic::new(
                             "E0203",
@@ -497,14 +685,106 @@ impl Lower {
         Ok(())
     }
 }
+fn declaration_type(
+    name: &str,
+    declarations: &HashMap<String, &lamesh_parser::Declaration>,
+    stack: &mut Vec<String>,
+) -> Result<Type, Diagnostic> {
+    if stack.iter().any(|n| n == name) {
+        return Err(Diagnostic::new(
+            "E0201",
+            "recursive value type is not supported",
+            Span { start: 0, end: 0 },
+        ));
+    }
+    let decl = declarations.get(name).ok_or_else(|| {
+        Diagnostic::new(
+            "E0201",
+            format!("unknown type {name}"),
+            Span { start: 0, end: 0 },
+        )
+    })?;
+    stack.push(name.to_owned());
+    fn field_type(
+        ty: &Type,
+        decls: &HashMap<String, &lamesh_parser::Declaration>,
+        stack: &mut Vec<String>,
+    ) -> Result<Type, Diagnostic> {
+        match ty {
+            Type::Named(n) => declaration_type(n, decls, stack),
+            Type::Array(t, n) => Ok(Type::Array(Box::new(field_type(t, decls, stack)?), *n)),
+            Type::Tuple(ts) => Ok(Type::Tuple(
+                ts.iter()
+                    .map(|t| field_type(t, decls, stack))
+                    .collect::<Result<_, _>>()?,
+            )),
+            _ => Ok(ty.clone()),
+        }
+    }
+    let result = match decl {
+        lamesh_parser::Declaration::Struct { fields, .. } => {
+            let mut names = std::collections::HashSet::new();
+            let mut resolved = Vec::new();
+            for (field, ty) in fields {
+                if !names.insert(field) {
+                    return Err(Diagnostic::new(
+                        "E0202",
+                        format!("duplicate field {field}"),
+                        Span { start: 0, end: 0 },
+                    ));
+                }
+                resolved.push((field.clone(), field_type(ty, declarations, stack)?));
+            }
+            Type::Struct(name.to_owned(), resolved)
+        }
+        lamesh_parser::Declaration::Enum { variants, .. } => {
+            let mut names = std::collections::HashSet::new();
+            if variants.iter().any(|v| !names.insert(v)) {
+                return Err(Diagnostic::new(
+                    "E0202",
+                    "duplicate enum variant",
+                    Span { start: 0, end: 0 },
+                ));
+            }
+            Type::Enum(name.to_owned(), variants.clone())
+        }
+    };
+    stack.pop();
+    Ok(result)
+}
 /// Resolve names, check types, and lower to validated LIR.
 pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
+    let mut declarations = HashMap::new();
+    for decl in &ast.declarations {
+        let (name, span) = match decl {
+            lamesh_parser::Declaration::Struct { name, span, .. }
+            | lamesh_parser::Declaration::Enum { name, span, .. } => (name, *span),
+        };
+        if declarations.insert(name.clone(), decl).is_some() {
+            return Err(Diagnostic::new(
+                "E0202",
+                format!("duplicate type {name}"),
+                span,
+            ));
+        }
+    }
+    let mut types = HashMap::new();
+    for name in declarations.keys() {
+        types.insert(
+            name.clone(),
+            declaration_type(name, &declarations, &mut Vec::new())?,
+        );
+    }
     let mut signatures = HashMap::new();
     for (index, function) in ast.functions.iter().enumerate() {
         let sig = (
             index,
-            function.params.iter().map(|p| p.2.clone()).collect(),
-            function.result.clone(),
+            function
+                .params
+                .iter()
+                .map(|p| resolve_type(&p.2, &types))
+                .collect::<Result<Vec<_>, _>>()?,
+            resolve_type(&function.result, &types)?,
         );
         if signatures.insert(function.name.clone(), sig).is_some() {
             return Err(Diagnostic::new(
@@ -521,12 +801,16 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
             instructions: Vec::new(),
             locals: 0,
             signatures: signatures.clone(),
-            result: Some(function.result.clone()),
+            result: Some(resolve_type(&function.result, &types)?),
+            types: types.clone(),
         };
         for (name, span, ty) in &function.params {
             if lower
                 .names
-                .insert(name.clone(), (lower.locals, ty.clone(), false, *span))
+                .insert(
+                    name.clone(),
+                    (lower.locals, resolve_type(ty, &types)?, false, *span),
+                )
                 .is_some()
             {
                 return Err(Diagnostic::new("E0202", "duplicate parameter", *span));
@@ -535,8 +819,12 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         }
         lower.statements(&function.body)?;
         functions.push(Function {
-            params: function.params.iter().map(|p| p.2.clone()).collect(),
-            result: function.result.clone(),
+            params: function
+                .params
+                .iter()
+                .map(|p| resolve_type(&p.2, &types))
+                .collect::<Result<Vec<_>, _>>()?,
+            result: resolve_type(&function.result, &types)?,
             locals: lower.locals,
             instructions: lower.instructions,
         });
@@ -547,6 +835,7 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         locals: 0,
         signatures,
         result: None,
+        types,
     };
     lower.statements(&ast.statements)?;
     let p = Program {
@@ -593,6 +882,25 @@ fn write_local(locals: &mut [Option<Type>], i: usize, ty: Type) -> Result<(), Di
     *slot = Some(ty);
     Ok(())
 }
+fn valid_type(ty: &Type) -> bool {
+    match ty {
+        Type::Named(_) => false,
+        Type::Array(element, _) => valid_type(element),
+        Type::Tuple(elements) => elements.iter().all(valid_type),
+        Type::Struct(name, fields) => {
+            let mut names = std::collections::HashSet::new();
+            !name.is_empty()
+                && fields
+                    .iter()
+                    .all(|(field, ty)| !field.is_empty() && names.insert(field) && valid_type(ty))
+        }
+        Type::Enum(name, variants) => {
+            let mut names = std::collections::HashSet::new();
+            !name.is_empty() && variants.iter().all(|v| !v.is_empty() && names.insert(v))
+        }
+        _ => true,
+    }
+}
 /// Reject invalid reads, writes, and type combinations before execution.
 pub fn validate(p: &Program) -> Result<(), Diagnostic> {
     validate_code(&p.instructions, p.locals, &[], None, &p.functions)?;
@@ -614,6 +922,10 @@ fn validate_code(
     result: Option<Type>,
     functions: &[Function],
 ) -> Result<(), Diagnostic> {
+    if params.iter().any(|ty| !valid_type(ty)) || result.as_ref().is_some_and(|ty| !valid_type(ty))
+    {
+        return Err(invalid());
+    }
     if params.len() > local_count {
         return Err(invalid());
     }
@@ -632,9 +944,54 @@ fn validate_code(
         let mut locals = states[pc].clone().ok_or_else(invalid)?;
         let mut successors = vec![pc + 1];
         match &instructions[pc] {
-            Instruction::Array { dst, values } => {
-                let first = values.first().ok_or_else(invalid)?;
-                let ty = operand_type(first, &locals)?;
+            Instruction::Record { dst, ty, values } => {
+                if !valid_type(ty) {
+                    return Err(invalid());
+                }
+                let Type::Struct(_, fields) = ty else {
+                    return Err(invalid());
+                };
+                if fields.len() != values.len() {
+                    return Err(invalid());
+                }
+                for ((_, expected), value) in fields.iter().zip(values) {
+                    if operand_type(value, &locals)? != *expected {
+                        return Err(invalid());
+                    }
+                }
+                write_local(&mut locals, *dst, ty.clone())?;
+            }
+            Instruction::Variant { dst, ty, variant } => {
+                if !valid_type(ty) {
+                    return Err(invalid());
+                }
+                let Type::Enum(_, variants) = ty else {
+                    return Err(invalid());
+                };
+                if *variant >= variants.len() {
+                    return Err(invalid());
+                }
+                write_local(&mut locals, *dst, ty.clone())?;
+            }
+            Instruction::Member { dst, record, field } => {
+                let Type::Struct(_, fields) = operand_type(record, &locals)? else {
+                    return Err(invalid());
+                };
+                let ty = fields
+                    .get(*field)
+                    .map(|(_, ty)| ty.clone())
+                    .ok_or_else(invalid)?;
+                write_local(&mut locals, *dst, ty)?;
+            }
+            Instruction::Array {
+                dst,
+                values,
+                element,
+            } => {
+                if !valid_type(element) {
+                    return Err(invalid());
+                }
+                let ty = element.clone();
                 for value in values {
                     if operand_type(value, &locals)? != ty {
                         return Err(invalid());
