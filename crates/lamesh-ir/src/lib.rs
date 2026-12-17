@@ -1,4 +1,4 @@
-//! Typed straight-line LIR, lowering and validation.
+//! Typed forward-control-flow LIR, lowering and validation.
 use lamesh_parser::{BinOp, Expr, Program as Ast, Stmt, Type};
 use lamesh_source::{Diagnostic, Span};
 use std::collections::HashMap;
@@ -20,6 +20,11 @@ pub enum Instruction {
         span: Span,
     },
     Print(Operand),
+    BranchFalse {
+        condition: Operand,
+        target: usize,
+    },
+    Jump(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
@@ -77,6 +82,76 @@ impl Lower {
             }
         }
     }
+    fn statements(&mut self, statements: &[Stmt]) -> Result<(), Diagnostic> {
+        for stmt in statements {
+            match stmt {
+                Stmt::Let {
+                    name,
+                    span,
+                    ty,
+                    value,
+                } => {
+                    if self.names.contains_key(name) {
+                        return Err(Diagnostic::new(
+                            "E0202",
+                            format!("duplicate binding {name}"),
+                            *span,
+                        ));
+                    }
+                    let (op, actual) = self.expr(value)?;
+                    if *ty != actual {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            format!("expected {ty:?}, found {actual:?}"),
+                            value.span(),
+                        ));
+                    }
+                    let i = self.locals;
+                    self.locals += 1;
+                    self.names.insert(name.clone(), (i, *ty));
+                    self.instructions.push(Instruction::Store(i, op));
+                }
+                Stmt::Print(e) => {
+                    let (op, _) = self.expr(e)?;
+                    self.instructions.push(Instruction::Print(op));
+                }
+                Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    let (op, ty) = self.expr(condition)?;
+                    if ty != Type::Bool {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "if condition must be Bool",
+                            condition.span(),
+                        ));
+                    }
+                    let branch = self.instructions.len();
+                    self.instructions.push(Instruction::BranchFalse {
+                        condition: op,
+                        target: 0,
+                    });
+                    let outer_names = self.names.clone();
+                    self.statements(then_block)?;
+                    self.names = outer_names.clone();
+                    let jump = self.instructions.len();
+                    self.instructions.push(Instruction::Jump(0));
+                    let else_start = self.instructions.len();
+                    self.statements(else_block)?;
+                    self.names = outer_names;
+                    let end = self.instructions.len();
+                    if let Instruction::BranchFalse { target, .. } = &mut self.instructions[branch]
+                    {
+                        *target = else_start;
+                    }
+                    self.instructions[jump] = Instruction::Jump(end);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 /// Resolve names, check types, and lower to validated LIR.
 pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
@@ -85,40 +160,7 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         instructions: Vec::new(),
         locals: 0,
     };
-    for stmt in &ast.statements {
-        match stmt {
-            Stmt::Let {
-                name,
-                span,
-                ty,
-                value,
-            } => {
-                if lower.names.contains_key(name) {
-                    return Err(Diagnostic::new(
-                        "E0202",
-                        format!("duplicate binding {name}"),
-                        *span,
-                    ));
-                }
-                let (op, actual) = lower.expr(value)?;
-                if *ty != actual {
-                    return Err(Diagnostic::new(
-                        "E0203",
-                        format!("expected {ty:?}, found {actual:?}"),
-                        value.span(),
-                    ));
-                }
-                let i = lower.locals;
-                lower.locals += 1;
-                lower.names.insert(name.clone(), (i, *ty));
-                lower.instructions.push(Instruction::Store(i, op));
-            }
-            Stmt::Print(e) => {
-                let (op, _) = lower.expr(e)?;
-                lower.instructions.push(Instruction::Print(op));
-            }
-        }
-    }
+    lower.statements(&ast.statements)?;
     let p = Program {
         locals: lower.locals,
         instructions: lower.instructions,
@@ -151,12 +193,16 @@ fn write_local(locals: &mut [Option<Type>], i: usize, ty: Type) -> Result<(), Di
 }
 /// Reject invalid reads, writes, and type combinations before execution.
 pub fn validate(p: &Program) -> Result<(), Diagnostic> {
-    let mut locals = vec![None; p.locals];
-    for ins in &p.instructions {
+    let len = p.instructions.len();
+    let mut states: Vec<Option<Vec<Option<Type>>>> = vec![None; len + 1];
+    states[0] = Some(vec![None; p.locals]);
+    for (pc, ins) in p.instructions.iter().enumerate() {
+        let mut locals = states[pc].clone().ok_or_else(invalid)?;
+        let mut successors = vec![pc + 1];
         match ins {
             Instruction::Store(i, op) => {
                 let ty = operand_type(op, &locals)?;
-                write_local(&mut locals, *i, ty)?
+                write_local(&mut locals, *i, ty)?;
             }
             Instruction::Binary {
                 dst,
@@ -165,13 +211,40 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
                 right,
                 ..
             } => {
-                let lt = operand_type(left, &locals)?;
-                let rt = operand_type(right, &locals)?;
-                let ty = binary_type(*op, lt, rt).ok_or_else(invalid)?;
-                write_local(&mut locals, *dst, ty)?
+                let ty = binary_type(
+                    *op,
+                    operand_type(left, &locals)?,
+                    operand_type(right, &locals)?,
+                )
+                .ok_or_else(invalid)?;
+                write_local(&mut locals, *dst, ty)?;
             }
             Instruction::Print(op) => {
                 operand_type(op, &locals)?;
+            }
+            Instruction::BranchFalse { condition, target } => {
+                if operand_type(condition, &locals)? != Type::Bool || *target <= pc || *target > len
+                {
+                    return Err(invalid());
+                }
+                successors.push(*target);
+            }
+            Instruction::Jump(target) => {
+                if *target <= pc || *target > len {
+                    return Err(invalid());
+                }
+                successors = vec![*target];
+            }
+        }
+        for next in successors {
+            if let Some(existing) = &mut states[next] {
+                for (current, incoming) in existing.iter_mut().zip(&locals) {
+                    if *current != *incoming {
+                        *current = None;
+                    }
+                }
+            } else {
+                states[next] = Some(locals.clone());
             }
         }
     }

@@ -6,3 +6,5 @@ Expressions support string, non-negative decimal `I64`, `true` and `false` liter
 
 
 Whitespace, `//` line comments, and nested `/* ... */` block comments are ignored between tokens. An unterminated block comment is rejected with `E0004`. Source offsets are UTF-8 byte offsets; lines and columns are one-based, with columns counting Unicode scalar values. A newline starts a new line; tabs count as one scalar column. Source management can register multiple in-memory sources or load UTF-8 files, though language-level imports and multi-file compilation are not implemented.
+
+Statements also include `if expression { statements }` with an optional `else { statements }`. The condition must be `Bool`. Each branch has its own scope: names declared inside it are not visible outside, and existing bindings cannot be redeclared in a nested branch. Only the selected branch executes. Loops, assignment, and `else if` are not implemented.

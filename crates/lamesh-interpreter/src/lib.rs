@@ -47,7 +47,9 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
     ir::validate(program)?;
     let mut locals = vec![None; program.locals];
     let mut output = String::new();
-    for ins in &program.instructions {
+    let mut pc = 0;
+    while pc < program.instructions.len() {
+        let ins = &program.instructions[pc];
         match ins {
             Instruction::Store(i, op) => locals[*i] = Some(value(op, &locals)),
             Instruction::Binary {
@@ -64,6 +66,16 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     *span,
                 )?);
             }
+            Instruction::BranchFalse { condition, target } => {
+                if value(condition, &locals) == Value::Bool(false) {
+                    pc = *target;
+                    continue;
+                }
+            }
+            Instruction::Jump(target) => {
+                pc = *target;
+                continue;
+            }
             Instruction::Print(op) => {
                 let s = match value(op, &locals) {
                     Value::String(s) => s,
@@ -74,6 +86,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 output.push('\n');
             }
         }
+        pc += 1;
     }
     Ok(output)
 }

@@ -1,0 +1,8 @@
+fn main() {
+    let score: I64 = 42;
+    if score < 50 {
+        print("Below 50");
+    } else {
+        print("At least 50");
+    }
+}

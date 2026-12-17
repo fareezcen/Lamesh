@@ -6,3 +6,4 @@
 - Added source registration and loading, Unicode-aware positions, and nested block comments.
 - Split source, lexer, parser, LIR and interpreter into workspace crates.
 - Added I64 and Bool, typed binary expressions, checked arithmetic and LIR type validation.
+- Added if/else statements and control-flow-aware LIR validation.

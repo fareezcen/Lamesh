@@ -48,6 +48,11 @@ pub enum Stmt {
         value: Expr,
     },
     Print(Expr),
+    If {
+        condition: Expr,
+        then_block: Vec<Stmt>,
+        else_block: Vec<Stmt>,
+    },
 }
 struct Parser<'a> {
     tokens: &'a [Token],
@@ -77,6 +82,64 @@ impl Parser<'_> {
         } else {
             Err(Diagnostic::new("E0100", "expected identifier", t.span))
         }
+    }
+    fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        self.take(Kind::LBrace)?;
+        let mut statements = Vec::new();
+        while self.current().kind != Kind::RBrace {
+            if self.current().kind == Kind::If {
+                self.take(Kind::If)?;
+                let condition = self.expr(0)?;
+                let then_block = self.block()?;
+                let else_block = if self.current().kind == Kind::Else {
+                    self.take(Kind::Else)?;
+                    self.block()?
+                } else {
+                    Vec::new()
+                };
+                statements.push(Stmt::If {
+                    condition,
+                    then_block,
+                    else_block,
+                });
+            } else if self.current().kind == Kind::Let {
+                self.take(Kind::Let)?;
+                let (name, span) = self.ident()?;
+                self.take(Kind::Colon)?;
+                let (ty, ts) = self.ident()?;
+                let ty = match ty.as_str() {
+                    "String" => Type::String,
+                    "I64" => Type::I64,
+                    "Bool" => Type::Bool,
+                    _ => return Err(Diagnostic::new("E0201", "unsupported type", ts)),
+                };
+                self.take(Kind::Equal)?;
+                let value = self.expr(0)?;
+                self.take(Kind::Semicolon)?;
+                statements.push(Stmt::Let {
+                    name,
+                    span,
+                    ty,
+                    value,
+                });
+            } else {
+                let (name, span) = self.ident()?;
+                if name != "print" {
+                    return Err(Diagnostic::new(
+                        "E0102",
+                        "expected print or statement",
+                        span,
+                    ));
+                }
+                self.take(Kind::LParen)?;
+                let value = self.expr(0)?;
+                self.take(Kind::RParen)?;
+                self.take(Kind::Semicolon)?;
+                statements.push(Stmt::Print(value));
+            }
+        }
+        self.take(Kind::RBrace)?;
+        Ok(statements)
     }
     fn expr(&mut self, min_bp: u8) -> Result<Expr, Diagnostic> {
         let t = self.current().clone();
@@ -151,46 +214,7 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
     }
     p.take(Kind::LParen)?;
     p.take(Kind::RParen)?;
-    p.take(Kind::LBrace)?;
-    let mut statements = Vec::new();
-    while p.current().kind != Kind::RBrace {
-        if p.current().kind == Kind::Let {
-            p.take(Kind::Let)?;
-            let (name, span) = p.ident()?;
-            p.take(Kind::Colon)?;
-            let (ty, ts) = p.ident()?;
-            let ty = match ty.as_str() {
-                "String" => Type::String,
-                "I64" => Type::I64,
-                "Bool" => Type::Bool,
-                _ => return Err(Diagnostic::new("E0201", "unsupported type", ts)),
-            };
-            p.take(Kind::Equal)?;
-            let value = p.expr(0)?;
-            p.take(Kind::Semicolon)?;
-            statements.push(Stmt::Let {
-                name,
-                span,
-                ty,
-                value,
-            });
-        } else {
-            let (name, span) = p.ident()?;
-            if name != "print" {
-                return Err(Diagnostic::new(
-                    "E0102",
-                    "only print statements are supported",
-                    span,
-                ));
-            }
-            p.take(Kind::LParen)?;
-            let e = p.expr(0)?;
-            p.take(Kind::RParen)?;
-            p.take(Kind::Semicolon)?;
-            statements.push(Stmt::Print(e));
-        }
-    }
-    p.take(Kind::RBrace)?;
+    let statements = p.block()?;
     p.take(Kind::Eof)?;
     Ok(Program { statements })
 }
