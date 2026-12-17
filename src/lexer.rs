@@ -1,0 +1,126 @@
+//! UTF-8 lexer for the initial language subset.
+use crate::source::{Diagnostic, Span};
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Ident(String),
+    String(String),
+    Fn,
+    Let,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Colon,
+    Semicolon,
+    Equal,
+    Eof,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub kind: Kind,
+    pub span: Span,
+}
+/// Tokenize source; spans are byte offsets.
+pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < source.len() {
+        let c = source[i..].chars().next().unwrap();
+        if c.is_whitespace() {
+            i += c.len_utf8();
+            continue;
+        }
+        if source[i..].starts_with("//") {
+            i += source[i..].find('\n').unwrap_or(source.len() - i);
+            continue;
+        }
+        let start = i;
+        let kind = if c.is_alphabetic() || c == '_' {
+            i += c.len_utf8();
+            while i < source.len() {
+                let n = source[i..].chars().next().unwrap();
+                if !n.is_alphanumeric() && n != '_' {
+                    break;
+                }
+                i += n.len_utf8();
+            }
+            match &source[start..i] {
+                "fn" => Kind::Fn,
+                "let" => Kind::Let,
+                s => Kind::Ident(s.to_owned()),
+            }
+        } else if c == '"' {
+            i += 1;
+            let mut s = String::new();
+            let mut closed = false;
+            while i < source.len() {
+                let n = source[i..].chars().next().unwrap();
+                i += n.len_utf8();
+                if n == '"' {
+                    closed = true;
+                    break;
+                }
+                if n == '\\' {
+                    if i >= source.len() {
+                        break;
+                    }
+                    let esc = source[i..].chars().next().unwrap();
+                    i += esc.len_utf8();
+                    s.push(match esc {
+                        'n' => '\n',
+                        't' => '\t',
+                        '"' => '"',
+                        '\\' => '\\',
+                        _ => {
+                            return Err(Diagnostic::new(
+                                "E0002",
+                                "invalid escape",
+                                Span {
+                                    start: i - esc.len_utf8(),
+                                    end: i,
+                                },
+                            ))
+                        }
+                    });
+                } else {
+                    s.push(n);
+                }
+            }
+            if !closed {
+                return Err(Diagnostic::new(
+                    "E0001",
+                    "unterminated string",
+                    Span { start, end: i },
+                ));
+            }
+            Kind::String(s)
+        } else {
+            i += c.len_utf8();
+            match c {
+                '(' => Kind::LParen,
+                ')' => Kind::RParen,
+                '{' => Kind::LBrace,
+                '}' => Kind::RBrace,
+                ':' => Kind::Colon,
+                ';' => Kind::Semicolon,
+                '=' => Kind::Equal,
+                _ => {
+                    return Err(Diagnostic::new(
+                        "E0003",
+                        format!("unexpected character {c:?}"),
+                        Span { start, end: i },
+                    ))
+                }
+            }
+        };
+        out.push(Token {
+            kind,
+            span: Span { start, end: i },
+        });
+    }
+    out.push(Token {
+        kind: Kind::Eof,
+        span: Span { start: i, end: i },
+    });
+    Ok(out)
+}

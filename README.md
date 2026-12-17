@@ -1,0 +1,27 @@
+# LAMESH
+
+**The Unforgiving Language — Rejected, Not Erased.**
+
+LAMESH is an experimental independent language implemented in Rust. This repository contains an early milestone, not the full language described in the roadmap. The implementation lexes and parses source, resolves and checks its small string-only subset, lowers it to LIR, validates that LIR, and interprets it.
+
+```lamesh
+fn main() {
+    let name: String = "LAMESH";
+    print(name);
+}
+```
+
+With stable Rust installed:
+
+```sh
+cargo run -- run examples/hello.lmsh
+cargo run -- check examples/hello.lmsh
+cargo run -- ir examples/hello.lmsh
+cargo test --workspace
+```
+
+The program prints `LAMESH`. The subset supports one `main` function, explicitly typed `String` bindings, string literals (with `\n`, `\t`, `\\` and `\"` escapes), binding references, `print`, and line comments. Names use Unicode alphabetic/alphanumeric characters or underscore. Spans are UTF-8 byte offsets; diagnostic columns count Unicode scalar values.
+
+There is no general expression parser, numeric type system, ownership or lifetime analysis, user-defined functions, control flow, module system, REPL, formatter, or complete runtime yet. String values currently have copy semantics; no LAMESH ownership guarantees are claimed. The workspace currently contains one crate with modules, not the planned modular crate architecture. See [the roadmap](docs/ROADMAP.md) and [language subset](docs/LANGUAGE_SPEC.md).
+
+Licensed under the MIT license.
