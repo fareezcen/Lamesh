@@ -184,6 +184,8 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0400" => Some("The LIR failed validation and cannot be executed."),
         "E0500" => Some("An integer arithmetic operation overflowed."),
         "E0501" => Some("An integer division or remainder used zero as the divisor."),
+        "E0505" => Some("An array index is outside its valid range."),
+        "E0506" => Some("Printing composite values is not supported."),
         "E0504" => Some("The shift count must be non-negative and less than the integer width."),
         "E0503" => Some("A floating-point operation produced a non-finite result."),
         "E0502" => Some("The maximum function call depth was exceeded."),

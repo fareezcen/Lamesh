@@ -39,6 +39,9 @@ pub enum Kind {
     Else,
     Fn,
     Let,
+    LBracket,
+    RBracket,
+    Dot,
     LParen,
     RParen,
     LBrace,
@@ -315,6 +318,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         } else {
             i += c.len_utf8();
             match c {
+                '[' => Kind::LBracket,
+                ']' => Kind::RBracket,
+                '.' => Kind::Dot,
                 '(' => Kind::LParen,
                 ')' => Kind::RParen,
                 '{' => Kind::LBrace,

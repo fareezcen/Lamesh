@@ -14,8 +14,10 @@ pub struct Function {
     pub result: Type,
     pub body: Vec<Stmt>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
+    Array(Box<Type>, usize),
+    Tuple(Vec<Type>),
     String,
     Char,
     I8,
@@ -89,7 +91,7 @@ impl IntValue {
     }
 }
 impl Type {
-    pub fn is_integer(self) -> bool {
+    pub fn is_integer(&self) -> bool {
         matches!(
             self,
             Self::I8
@@ -104,7 +106,7 @@ impl Type {
                 | Self::U128
         )
     }
-    pub fn is_signed_integer(self) -> bool {
+    pub fn is_signed_integer(&self) -> bool {
         matches!(
             self,
             Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128
@@ -140,6 +142,10 @@ pub enum UnaryOp {
 }
 #[derive(Debug)]
 pub enum Expr {
+    Array(Vec<Expr>, Span),
+    Tuple(Vec<Expr>, Span),
+    Index(Box<Expr>, Box<Expr>, Span),
+    Field(Box<Expr>, usize, Span),
     String(String, Span),
     Char(char, Span),
     Integer(i64, Span),
@@ -155,7 +161,11 @@ pub enum Expr {
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Self::Char(_, s)
+            Self::Array(_, s)
+            | Self::Tuple(_, s)
+            | Self::Index(_, _, s)
+            | Self::Field(_, _, s)
+            | Self::Char(_, s)
             | Self::String(_, s)
             | Self::Integer(_, s)
             | Self::TypedInteger(_, s)
@@ -225,6 +235,43 @@ impl Parser<'_> {
         }
     }
     fn ty(&mut self) -> Result<Type, Diagnostic> {
+        if self.current().kind == Kind::LBracket {
+            self.take(Kind::LBracket)?;
+            let element = self.ty()?;
+            self.take(Kind::Semicolon)?;
+            let token = self.current().clone();
+            let count = if let Kind::Integer(n) = token.kind {
+                self.pos += 1;
+                n.parse::<usize>()
+                    .map_err(|_| Diagnostic::new("E0201", "invalid array length", token.span))?
+            } else {
+                return Err(Diagnostic::new(
+                    "E0100",
+                    "expected array length",
+                    token.span,
+                ));
+            };
+            self.take(Kind::RBracket)?;
+            return Ok(Type::Array(Box::new(element), count));
+        }
+        if self.current().kind == Kind::LParen {
+            self.take(Kind::LParen)?;
+            let mut items = Vec::new();
+            if self.current().kind != Kind::RParen {
+                loop {
+                    items.push(self.ty()?);
+                    if self.current().kind != Kind::Comma {
+                        break;
+                    }
+                    self.take(Kind::Comma)?;
+                    if self.current().kind == Kind::RParen {
+                        break;
+                    }
+                }
+            }
+            self.take(Kind::RParen)?;
+            return Ok(Type::Tuple(items));
+        }
         let (name, span) = self.ident()?;
         match name.as_str() {
             "String" => Ok(Type::String),
@@ -284,25 +331,7 @@ impl Parser<'_> {
                 };
                 let (name, span) = self.ident()?;
                 self.take(Kind::Colon)?;
-                let (ty, ts) = self.ident()?;
-                let ty = match ty.as_str() {
-                    "String" => Type::String,
-                    "Char" => Type::Char,
-                    "I8" => Type::I8,
-                    "I16" => Type::I16,
-                    "I32" => Type::I32,
-                    "I128" => Type::I128,
-                    "U8" => Type::U8,
-                    "U16" => Type::U16,
-                    "U32" => Type::U32,
-                    "U64" => Type::U64,
-                    "U128" => Type::U128,
-                    "I64" => Type::I64,
-                    "F64" => Type::F64,
-                    "F32" => Type::F32,
-                    "Bool" => Type::Bool,
-                    _ => return Err(Diagnostic::new("E0201", "unsupported type", ts)),
-                };
+                let ty = self.ty()?;
                 self.take(Kind::Equal)?;
                 let value = self.expr(0)?;
                 self.take(Kind::Semicolon)?;
@@ -457,11 +486,65 @@ impl Parser<'_> {
                     t.span,
                 )
             }
+            Kind::LBracket => {
+                self.pos += 1;
+                let mut values = Vec::new();
+                if self.current().kind != Kind::RBracket {
+                    loop {
+                        values.push(self.expr(0)?);
+                        if self.current().kind != Kind::Comma {
+                            break;
+                        }
+                        self.take(Kind::Comma)?;
+                        if self.current().kind == Kind::RBracket {
+                            break;
+                        }
+                    }
+                }
+                let end = self.take(Kind::RBracket)?.span.end;
+                Expr::Array(
+                    values,
+                    Span {
+                        start: t.span.start,
+                        end,
+                    },
+                )
+            }
             Kind::LParen => {
                 self.pos += 1;
-                let e = self.expr(0)?;
-                self.take(Kind::RParen)?;
-                e
+                if self.current().kind == Kind::RParen {
+                    let end = self.take(Kind::RParen)?.span.end;
+                    Expr::Tuple(
+                        Vec::new(),
+                        Span {
+                            start: t.span.start,
+                            end,
+                        },
+                    )
+                } else {
+                    let first = self.expr(0)?;
+                    if self.current().kind != Kind::Comma {
+                        self.take(Kind::RParen)?;
+                        first
+                    } else {
+                        let mut values = vec![first];
+                        while self.current().kind == Kind::Comma {
+                            self.take(Kind::Comma)?;
+                            if self.current().kind == Kind::RParen {
+                                break;
+                            }
+                            values.push(self.expr(0)?);
+                        }
+                        let end = self.take(Kind::RParen)?.span.end;
+                        Expr::Tuple(
+                            values,
+                            Span {
+                                start: t.span.start,
+                                end,
+                            },
+                        )
+                    }
+                }
             }
             _ => return Err(Diagnostic::new("E0100", "expected expression", t.span)),
         };
@@ -469,6 +552,34 @@ impl Parser<'_> {
     }
     fn expr_tail(&mut self, mut left: Expr, min_bp: u8) -> Result<Expr, Diagnostic> {
         loop {
+            if min_bp <= 14 && self.current().kind == Kind::LBracket {
+                self.take(Kind::LBracket)?;
+                let index = self.expr(0)?;
+                let end = self.take(Kind::RBracket)?.span.end;
+                let span = Span {
+                    start: left.span().start,
+                    end,
+                };
+                left = Expr::Index(Box::new(left), Box::new(index), span);
+                continue;
+            }
+            if min_bp <= 14 && self.current().kind == Kind::Dot {
+                self.take(Kind::Dot)?;
+                let token = self.current().clone();
+                let field = if let Kind::Integer(n) = token.kind {
+                    self.pos += 1;
+                    n.parse::<usize>()
+                        .map_err(|_| Diagnostic::new("E0100", "invalid tuple index", token.span))?
+                } else {
+                    return Err(Diagnostic::new("E0100", "expected tuple index", token.span));
+                };
+                let span = Span {
+                    start: left.span().start,
+                    end: token.span.end,
+                };
+                left = Expr::Field(Box::new(left), field, span);
+                continue;
+            }
             let (op, bp) = match self.current().kind {
                 Kind::OrOr => (BinOp::Or, 1),
                 Kind::AndAnd => (BinOp::And, 2),

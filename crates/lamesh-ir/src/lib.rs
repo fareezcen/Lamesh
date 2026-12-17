@@ -29,6 +29,25 @@ pub enum Instruction {
         operand: Operand,
         span: Span,
     },
+    Array {
+        dst: usize,
+        values: Vec<Operand>,
+    },
+    Tuple {
+        dst: usize,
+        values: Vec<Operand>,
+    },
+    Index {
+        dst: usize,
+        array: Operand,
+        index: Operand,
+        span: Span,
+    },
+    Field {
+        dst: usize,
+        tuple: Operand,
+        index: usize,
+    },
     Print(Operand),
     Call {
         dst: usize,
@@ -107,6 +126,99 @@ struct Lower {
 impl Lower {
     fn expr(&mut self, e: &Expr) -> Result<(Operand, Type), Diagnostic> {
         match e {
+            Expr::Array(values, span) => {
+                if values.is_empty() {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "empty array requires inference, which is not supported",
+                        *span,
+                    ));
+                }
+                let mut operands = Vec::new();
+                let mut elem_type = None;
+                for value in values {
+                    let (operand, ty) = self.expr(value)?;
+                    if elem_type.as_ref().is_some_and(|expected| *expected != ty) {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "array elements must have the same type",
+                            value.span(),
+                        ));
+                    }
+                    elem_type = Some(ty);
+                    operands.push(operand);
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Array {
+                    dst,
+                    values: operands,
+                });
+                Ok((
+                    Operand::Local(dst),
+                    Type::Array(Box::new(elem_type.expect("nonempty")), values.len()),
+                ))
+            }
+            Expr::Tuple(values, _) => {
+                let mut operands = Vec::new();
+                let mut types = Vec::new();
+                for value in values {
+                    let (operand, ty) = self.expr(value)?;
+                    operands.push(operand);
+                    types.push(ty);
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Tuple {
+                    dst,
+                    values: operands,
+                });
+                Ok((Operand::Local(dst), Type::Tuple(types)))
+            }
+            Expr::Index(array, index, span) => {
+                let (array, ty) = self.expr(array)?;
+                let (index, index_ty) = self.expr(index)?;
+                if index_ty != Type::I64 {
+                    return Err(Diagnostic::new("E0203", "array index must be I64", *span));
+                }
+                let Type::Array(elem, _) = ty else {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "indexing requires an array",
+                        *span,
+                    ));
+                };
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Index {
+                    dst,
+                    array,
+                    index,
+                    span: *span,
+                });
+                Ok((Operand::Local(dst), *elem))
+            }
+            Expr::Field(tuple, index, span) => {
+                let (tuple, ty) = self.expr(tuple)?;
+                let Type::Tuple(fields) = ty else {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "tuple field access requires a tuple",
+                        *span,
+                    ));
+                };
+                let ty = fields.get(*index).cloned().ok_or_else(|| {
+                    Diagnostic::new("E0203", "tuple field index out of bounds", *span)
+                })?;
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Field {
+                    dst,
+                    tuple,
+                    index: *index,
+                });
+                Ok((Operand::Local(dst), ty))
+            }
             Expr::Char(c, _) => Ok((Operand::Char(*c), Type::Char)),
             Expr::String(s, _) => Ok((Operand::String(s.clone()), Type::String)),
             Expr::Integer(n, _) => Ok((Operand::Integer(*n), Type::I64)),
@@ -118,7 +230,7 @@ impl Lower {
             Expr::Name(n, span) => self
                 .names
                 .get(n)
-                .map(|(i, t, _, _)| (Operand::Local(*i), *t))
+                .map(|(i, t, _, _)| (Operand::Local(*i), t.clone()))
                 .ok_or_else(|| Diagnostic::new("E0200", format!("unknown name {n}"), *span)),
             Expr::Call(name, args, span) => {
                 let (index, params, result) =
@@ -225,7 +337,7 @@ impl Lower {
             Expr::Binary(l, op, r, span) => {
                 let (left, lt) = self.expr(l)?;
                 let (right, rt) = self.expr(r)?;
-                let ty = binary_type(*op, lt, rt).ok_or_else(|| {
+                let ty = binary_type(*op, lt.clone(), rt.clone()).ok_or_else(|| {
                     Diagnostic::new(
                         "E0203",
                         format!("invalid operands {lt:?} and {rt:?} for {op:?}"),
@@ -276,11 +388,12 @@ impl Lower {
                     }
                     let i = self.locals;
                     self.locals += 1;
-                    self.names.insert(name.clone(), (i, *ty, *mutable, *span));
+                    self.names
+                        .insert(name.clone(), (i, ty.clone(), *mutable, *span));
                     self.instructions.push(Instruction::Store(i, op));
                 }
                 Stmt::Return(expr) => {
-                    let result = self.result.ok_or_else(|| {
+                    let result = self.result.clone().ok_or_else(|| {
                         Diagnostic::new("E0206", "main cannot return a value", expr.span())
                     })?;
                     let (operand, actual) = self.expr(expr)?;
@@ -295,7 +408,7 @@ impl Lower {
                 }
                 Stmt::Assign { name, span, value } => {
                     let (index, ty, mutable, declaration) =
-                        *self.names.get(name).ok_or_else(|| {
+                        self.names.get(name).cloned().ok_or_else(|| {
                             Diagnostic::new("E0200", format!("unknown name {name}"), *span)
                         })?;
                     if !mutable {
@@ -390,8 +503,8 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
     for (index, function) in ast.functions.iter().enumerate() {
         let sig = (
             index,
-            function.params.iter().map(|p| p.2).collect(),
-            function.result,
+            function.params.iter().map(|p| p.2.clone()).collect(),
+            function.result.clone(),
         );
         if signatures.insert(function.name.clone(), sig).is_some() {
             return Err(Diagnostic::new(
@@ -408,12 +521,12 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
             instructions: Vec::new(),
             locals: 0,
             signatures: signatures.clone(),
-            result: Some(function.result),
+            result: Some(function.result.clone()),
         };
         for (name, span, ty) in &function.params {
             if lower
                 .names
-                .insert(name.clone(), (lower.locals, *ty, false, *span))
+                .insert(name.clone(), (lower.locals, ty.clone(), false, *span))
                 .is_some()
             {
                 return Err(Diagnostic::new("E0202", "duplicate parameter", *span));
@@ -422,8 +535,8 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         }
         lower.statements(&function.body)?;
         functions.push(Function {
-            params: function.params.iter().map(|p| p.2).collect(),
-            result: function.result,
+            params: function.params.iter().map(|p| p.2.clone()).collect(),
+            result: function.result.clone(),
             locals: lower.locals,
             instructions: lower.instructions,
         });
@@ -469,12 +582,12 @@ fn operand_type(op: &Operand, locals: &[Option<Type>]) -> Result<Type, Diagnosti
         Operand::Float(bits) if f64::from_bits(*bits).is_finite() => Ok(Type::F64),
         Operand::Float(_) => Err(invalid()),
         Operand::Bool(_) => Ok(Type::Bool),
-        Operand::Local(i) => locals.get(*i).copied().flatten().ok_or_else(invalid),
+        Operand::Local(i) => locals.get(*i).cloned().flatten().ok_or_else(invalid),
     }
 }
 fn write_local(locals: &mut [Option<Type>], i: usize, ty: Type) -> Result<(), Diagnostic> {
     let slot = locals.get_mut(i).ok_or_else(invalid)?;
-    if slot.is_some_and(|old| old != ty) {
+    if slot.as_ref().is_some_and(|old| old != &ty) {
         return Err(invalid());
     }
     *slot = Some(ty);
@@ -488,7 +601,7 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
             &function.instructions,
             function.locals,
             &function.params,
-            Some(function.result),
+            Some(function.result.clone()),
             &p.functions,
         )?;
     }
@@ -508,7 +621,7 @@ fn validate_code(
     let mut states: Vec<Option<Vec<Option<Type>>>> = vec![None; len + 1];
     let mut initial = vec![None; local_count];
     for (slot, ty) in initial.iter_mut().zip(params) {
-        *slot = Some(*ty);
+        *slot = Some(ty.clone());
     }
     states[0] = Some(initial);
     let mut queue = std::collections::VecDeque::from([0]);
@@ -519,6 +632,41 @@ fn validate_code(
         let mut locals = states[pc].clone().ok_or_else(invalid)?;
         let mut successors = vec![pc + 1];
         match &instructions[pc] {
+            Instruction::Array { dst, values } => {
+                let first = values.first().ok_or_else(invalid)?;
+                let ty = operand_type(first, &locals)?;
+                for value in values {
+                    if operand_type(value, &locals)? != ty {
+                        return Err(invalid());
+                    }
+                }
+                write_local(&mut locals, *dst, Type::Array(Box::new(ty), values.len()))?;
+            }
+            Instruction::Tuple { dst, values } => {
+                let types = values
+                    .iter()
+                    .map(|v| operand_type(v, &locals))
+                    .collect::<Result<Vec<_>, _>>()?;
+                write_local(&mut locals, *dst, Type::Tuple(types))?;
+            }
+            Instruction::Index {
+                dst, array, index, ..
+            } => {
+                let Type::Array(elem, _) = operand_type(array, &locals)? else {
+                    return Err(invalid());
+                };
+                if operand_type(index, &locals)? != Type::I64 {
+                    return Err(invalid());
+                }
+                write_local(&mut locals, *dst, *elem)?;
+            }
+            Instruction::Field { dst, tuple, index } => {
+                let Type::Tuple(fields) = operand_type(tuple, &locals)? else {
+                    return Err(invalid());
+                };
+                let ty = fields.get(*index).cloned().ok_or_else(invalid)?;
+                write_local(&mut locals, *dst, ty)?;
+            }
             Instruction::Store(i, op) => {
                 let ty = operand_type(op, &locals)?;
                 write_local(&mut locals, *i, ty)?;
@@ -566,7 +714,7 @@ fn validate_code(
                         return Err(invalid());
                     }
                 }
-                write_local(&mut locals, *dst, f.result)?;
+                write_local(&mut locals, *dst, f.result.clone())?;
             }
             Instruction::Return(op) => {
                 if Some(operand_type(op, &locals)?) != result {

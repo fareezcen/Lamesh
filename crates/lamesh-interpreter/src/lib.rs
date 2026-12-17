@@ -4,6 +4,8 @@ use lamesh_parser::{BinOp, IntValue, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
+    Array(Vec<Value>),
+    Tuple(Vec<Value>),
     String(String),
     Char(char),
     Integer(i64),
@@ -26,13 +28,19 @@ fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
             .expect("LIR validation guarantees initialized locals"),
     }
 }
+fn equal_values(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Float32(a), Value::Float32(b)) => f32::from_bits(*a) == f32::from_bits(*b),
+        (Value::Float(a), Value::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+        (Value::Array(a), Value::Array(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal_values(x, y))
+        }
+        _ => left == right,
+    }
+}
 fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
     if matches!(op, BinOp::Equal | BinOp::NotEqual) {
-        let equal = match (&left, &right) {
-            (Value::Float32(a), Value::Float32(b)) => f32::from_bits(*a) == f32::from_bits(*b),
-            (Value::Float(a), Value::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
-            _ => left == right,
-        };
+        let equal = equal_values(&left, &right);
         return Ok(Value::Bool(equal == (op == BinOp::Equal)));
     }
     if let (Value::Float32(a), Value::Float32(b)) = (&left, &right) {
@@ -205,6 +213,41 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
         }
         let ins = &code[frame.pc];
         match ins {
+            Instruction::Array { dst, values } => {
+                frame.locals[*dst] = Some(Value::Array(
+                    values.iter().map(|v| value(v, &frame.locals)).collect(),
+                ));
+            }
+            Instruction::Tuple { dst, values } => {
+                frame.locals[*dst] = Some(Value::Tuple(
+                    values.iter().map(|v| value(v, &frame.locals)).collect(),
+                ));
+            }
+            Instruction::Index {
+                dst,
+                array,
+                index,
+                span,
+            } => {
+                let Value::Array(items) = value(array, &frame.locals) else {
+                    unreachable!("validated array")
+                };
+                let Value::Integer(n) = value(index, &frame.locals) else {
+                    unreachable!("validated index")
+                };
+                let result = usize::try_from(n)
+                    .ok()
+                    .and_then(|i| items.get(i))
+                    .cloned()
+                    .ok_or_else(|| Diagnostic::new("E0505", "array index out of bounds", *span))?;
+                frame.locals[*dst] = Some(result);
+            }
+            Instruction::Field { dst, tuple, index } => {
+                let Value::Tuple(fields) = value(tuple, &frame.locals) else {
+                    unreachable!("validated tuple")
+                };
+                frame.locals[*dst] = Some(fields[*index].clone());
+            }
             Instruction::Store(i, op) => frame.locals[*i] = Some(value(op, &frame.locals)),
             Instruction::Binary {
                 dst,
@@ -324,6 +367,13 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
             }
             Instruction::Print(op) => {
                 let s = match value(op, &frame.locals) {
+                    Value::Array(_) | Value::Tuple(_) => {
+                        return Err(Diagnostic::new(
+                            "E0506",
+                            "printing composite values is not supported",
+                            Span { start: 0, end: 0 },
+                        ))
+                    }
                     Value::Char(c) => c.to_string(),
                     Value::String(s) => s,
                     Value::Integer(i) => i.to_string(),
