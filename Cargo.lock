@@ -18,6 +18,7 @@ name = "lamesh-interpreter"
 version = "0.2.0"
 dependencies = [
  "lamesh-ir",
+ "lamesh-parser",
  "lamesh-source",
 ]
 

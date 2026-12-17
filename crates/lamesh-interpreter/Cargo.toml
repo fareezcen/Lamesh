@@ -7,3 +7,4 @@ license = "MIT"
 [dependencies]
 lamesh-source.workspace = true
 lamesh-ir.workspace = true
+lamesh-parser.workspace = true

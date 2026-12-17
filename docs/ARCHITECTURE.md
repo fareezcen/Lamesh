@@ -6,7 +6,7 @@ The root `lamesh` package supplies the CLI and a compatibility facade. Its `comp
 source <- lexer <- parser <- ir <- interpreter
 ```
 
-Each arrow points toward a dependency. Parser and IR also directly depend on source types, and the root facade depends on all five crates. `lamesh-interpreter` depends on both `lamesh-ir` and `lamesh-source`. There are no cyclic dependencies.
+Each arrow points toward a dependency. Parser and IR also directly depend on source types, and the root facade depends on all five crates. `lamesh-interpreter` depends on `lamesh-ir`, `lamesh-parser` (operator definitions), and `lamesh-source`. There are no cyclic dependencies.
 
 - `lamesh-source`: UTF-8 source storage, spans and diagnostics.
 - `lamesh-lexer`: converts text to tokens or a diagnostic.

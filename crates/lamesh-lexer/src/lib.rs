@@ -3,6 +3,14 @@ use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Ident(String),
+    Integer(String),
+    Bool(bool),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    EqualEqual,
+    Less,
     String(String),
     Fn,
     Let,
@@ -71,8 +79,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             match &source[start..i] {
                 "fn" => Kind::Fn,
                 "let" => Kind::Let,
+                "true" => Kind::Bool(true),
+                "false" => Kind::Bool(false),
                 s => Kind::Ident(s.to_owned()),
             }
+        } else if c.is_ascii_digit() {
+            i += 1;
+            while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
+                i += 1;
+            }
+            Kind::Integer(source[start..i].to_owned())
         } else if c == '"' {
             i += 1;
             let mut s = String::new();
@@ -127,7 +143,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 '}' => Kind::RBrace,
                 ':' => Kind::Colon,
                 ';' => Kind::Semicolon,
+                '=' if source[i..].starts_with('=') => {
+                    i += 1;
+                    Kind::EqualEqual
+                }
                 '=' => Kind::Equal,
+                '+' => Kind::Plus,
+                '-' => Kind::Minus,
+                '*' => Kind::Star,
+                '/' => Kind::Slash,
+                '<' => Kind::Less,
                 _ => {
                     return Err(Diagnostic::new(
                         "E0003",
