@@ -17,10 +17,98 @@ pub struct Function {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
     String,
+    I8,
+    I16,
+    I32,
     I64,
+    I128,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
     F64,
     F32,
     Bool,
+}
+/// A value with its explicit integer width and signedness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntValue {
+    I8(i8),
+    I16(i16),
+    I32(i32),
+    I64(i64),
+    I128(i128),
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+    U128(u128),
+}
+impl IntValue {
+    pub fn ty(self) -> Type {
+        match self {
+            Self::I8(_) => Type::I8,
+            Self::I16(_) => Type::I16,
+            Self::I32(_) => Type::I32,
+            Self::I64(_) => Type::I64,
+            Self::I128(_) => Type::I128,
+            Self::U8(_) => Type::U8,
+            Self::U16(_) => Type::U16,
+            Self::U32(_) => Type::U32,
+            Self::U64(_) => Type::U64,
+            Self::U128(_) => Type::U128,
+        }
+    }
+    pub fn parse(
+        digits: &str,
+        suffix: &str,
+        negative: bool,
+        span: Span,
+    ) -> Result<Self, Diagnostic> {
+        let text = if negative {
+            format!("-{digits}")
+        } else {
+            digits.to_owned()
+        };
+        match suffix {
+            "i8" => text.parse::<i8>().map(Self::I8),
+            "i16" => text.parse::<i16>().map(Self::I16),
+            "i32" => text.parse::<i32>().map(Self::I32),
+            "i64" => text.parse::<i64>().map(Self::I64),
+            "i128" => text.parse::<i128>().map(Self::I128),
+            "u8" => text.parse::<u8>().map(Self::U8),
+            "u16" => text.parse::<u16>().map(Self::U16),
+            "u32" => text.parse::<u32>().map(Self::U32),
+            "u64" => text.parse::<u64>().map(Self::U64),
+            "u128" => text.parse::<u128>().map(Self::U128),
+            _ => return Err(Diagnostic::new("E0005", "unknown integer suffix", span)),
+        }
+        .map_err(|_| Diagnostic::new("E0005", "integer literal out of range", span))
+    }
+}
+impl Type {
+    pub fn is_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::I128
+                | Self::U8
+                | Self::U16
+                | Self::U32
+                | Self::U64
+                | Self::U128
+        )
+    }
+    pub fn is_signed_integer(self) -> bool {
+        matches!(
+            self,
+            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::I128
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
@@ -47,6 +135,7 @@ pub enum UnaryOp {
 pub enum Expr {
     String(String, Span),
     Integer(i64, Span),
+    TypedInteger(IntValue, Span),
     Float(u64, Span),
     Float32(u32, Span),
     Bool(bool, Span),
@@ -60,6 +149,7 @@ impl Expr {
         match self {
             Self::String(_, s)
             | Self::Integer(_, s)
+            | Self::TypedInteger(_, s)
             | Self::Float(_, s)
             | Self::Float32(_, s)
             | Self::Bool(_, s)
@@ -129,6 +219,15 @@ impl Parser<'_> {
         let (name, span) = self.ident()?;
         match name.as_str() {
             "String" => Ok(Type::String),
+            "I8" => Ok(Type::I8),
+            "I16" => Ok(Type::I16),
+            "I32" => Ok(Type::I32),
+            "I128" => Ok(Type::I128),
+            "U8" => Ok(Type::U8),
+            "U16" => Ok(Type::U16),
+            "U32" => Ok(Type::U32),
+            "U64" => Ok(Type::U64),
+            "U128" => Ok(Type::U128),
             "I64" => Ok(Type::I64),
             "F64" => Ok(Type::F64),
             "F32" => Ok(Type::F32),
@@ -178,6 +277,15 @@ impl Parser<'_> {
                 let (ty, ts) = self.ident()?;
                 let ty = match ty.as_str() {
                     "String" => Type::String,
+                    "I8" => Type::I8,
+                    "I16" => Type::I16,
+                    "I32" => Type::I32,
+                    "I128" => Type::I128,
+                    "U8" => Type::U8,
+                    "U16" => Type::U16,
+                    "U32" => Type::U32,
+                    "U64" => Type::U64,
+                    "U128" => Type::U128,
                     "I64" => Type::I64,
                     "F64" => Type::F64,
                     "F32" => Type::F32,
@@ -230,6 +338,18 @@ impl Parser<'_> {
                 } else {
                     UnaryOp::Not
                 };
+                if op == UnaryOp::Neg {
+                    if let Kind::TypedInteger(ref digits, ref suffix) = self.current().kind {
+                        let end = self.current().span.end;
+                        let span = Span {
+                            start: t.span.start,
+                            end,
+                        };
+                        let parsed = IntValue::parse(digits, suffix, true, span)?;
+                        self.pos += 1;
+                        return self.expr_tail(Expr::TypedInteger(parsed, span), min_bp);
+                    }
+                }
                 // The magnitude of I64::MIN cannot be represented as a positive I64.
                 if op == UnaryOp::Neg {
                     if let Kind::Integer(ref digits) = self.current().kind {
@@ -308,6 +428,10 @@ impl Parser<'_> {
                     return Err(Diagnostic::new("E0006", "F64 literal out of range", t.span));
                 }
                 Expr::Float(number.to_bits(), t.span)
+            }
+            Kind::TypedInteger(digits, suffix) => {
+                self.pos += 1;
+                Expr::TypedInteger(IntValue::parse(&digits, &suffix, false, t.span)?, t.span)
             }
             Kind::Integer(s) => {
                 self.pos += 1;

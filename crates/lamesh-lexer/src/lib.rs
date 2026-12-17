@@ -4,6 +4,7 @@ use lamesh_source::{Diagnostic, Span};
 pub enum Kind {
     Ident(String),
     Integer(String),
+    TypedInteger(String, String),
     Float(String),
     Float32(String),
     Bool(bool),
@@ -126,7 +127,16 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     Kind::Float(source[start..i].to_owned())
                 }
             } else {
-                Kind::Integer(source[start..i].to_owned())
+                let end = i;
+                if i < source.len() && matches!(source.as_bytes()[i], b'i' | b'u') {
+                    i += 1;
+                    while i < source.len() && source.as_bytes()[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    Kind::TypedInteger(source[start..end].to_owned(), source[end..i].to_owned())
+                } else {
+                    Kind::Integer(source[start..i].to_owned())
+                }
             }
         } else if c == '"' {
             i += 1;

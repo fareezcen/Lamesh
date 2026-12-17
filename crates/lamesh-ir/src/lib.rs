@@ -1,11 +1,12 @@
 //! Typed control-flow LIR, lowering and validation.
-use lamesh_parser::{BinOp, Expr, Program as Ast, Stmt, Type, UnaryOp};
+use lamesh_parser::{BinOp, Expr, IntValue, Program as Ast, Stmt, Type, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     String(String),
     Integer(i64),
+    TypedInteger(IntValue),
     Float(u64),
     Float32(u32),
     Bool(bool),
@@ -57,12 +58,12 @@ pub struct Function {
 fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-            if left == Type::I64 && right == Type::I64 =>
+            if left.is_integer() && left == right =>
         {
-            Some(Type::I64)
+            Some(left)
         }
         BinOp::Less | BinOp::LessEqual | BinOp::Greater | BinOp::GreaterEqual
-            if left == Type::I64 && right == Type::I64 =>
+            if left.is_integer() && left == right =>
         {
             Some(Type::Bool)
         }
@@ -102,6 +103,8 @@ impl Lower {
         match e {
             Expr::String(s, _) => Ok((Operand::String(s.clone()), Type::String)),
             Expr::Integer(n, _) => Ok((Operand::Integer(*n), Type::I64)),
+            Expr::TypedInteger(IntValue::I64(n), _) => Ok((Operand::Integer(*n), Type::I64)),
+            Expr::TypedInteger(n, _) => Ok((Operand::TypedInteger(*n), n.ty())),
             Expr::Float(bits, _) => Ok((Operand::Float(*bits), Type::F64)),
             Expr::Float32(bits, _) => Ok((Operand::Float32(*bits), Type::F32)),
             Expr::Bool(b, _) => Ok((Operand::Bool(*b), Type::Bool)),
@@ -142,10 +145,10 @@ impl Lower {
             }
             Expr::Unary(op, expr, span) => {
                 let (operand, ty) = self.expr(expr)?;
-                if !matches!(
-                    (op, ty),
-                    (UnaryOp::Neg, Type::I64 | Type::F64 | Type::F32) | (UnaryOp::Not, Type::Bool)
-                ) {
+                if !((*op == UnaryOp::Neg
+                    && (ty.is_signed_integer() || matches!(ty, Type::F64 | Type::F32)))
+                    || (*op == UnaryOp::Not && ty == Type::Bool))
+                {
                     return Err(Diagnostic::new(
                         "E0203",
                         format!("invalid operand {ty:?} for {op:?}"),
@@ -444,6 +447,8 @@ fn operand_type(op: &Operand, locals: &[Option<Type>]) -> Result<Type, Diagnosti
     match op {
         Operand::String(_) => Ok(Type::String),
         Operand::Integer(_) => Ok(Type::I64),
+        Operand::TypedInteger(n) if n.ty() != Type::I64 => Ok(n.ty()),
+        Operand::TypedInteger(_) => Err(invalid()),
         Operand::Float32(bits) if f32::from_bits(*bits).is_finite() => Ok(Type::F32),
         Operand::Float32(_) => Err(invalid()),
         Operand::Float(bits) if f64::from_bits(*bits).is_finite() => Ok(Type::F64),
@@ -522,10 +527,10 @@ fn validate_code(
                 dst, op, operand, ..
             } => {
                 let ty = operand_type(operand, &locals)?;
-                if !matches!(
-                    (op, ty),
-                    (UnaryOp::Neg, Type::I64 | Type::F64 | Type::F32) | (UnaryOp::Not, Type::Bool)
-                ) {
+                if !((*op == UnaryOp::Neg
+                    && (ty.is_signed_integer() || matches!(ty, Type::F64 | Type::F32)))
+                    || (*op == UnaryOp::Not && ty == Type::Bool))
+                {
                     return Err(invalid());
                 }
                 write_local(&mut locals, *dst, ty)?;

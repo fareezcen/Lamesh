@@ -11,3 +11,4 @@
 - Added typed functions, calls, return statements, recursion, and isolated interpreter frames.
 - Added unary, ordering, equality, remainder and short-circuit logical operators, plus `lamesh explain`.
 - Added finite F64 and F32 literals and arithmetic, source lines, secondary labels and help in selected diagnostics.
+- Added signed and unsigned integer types from 8 to 128 bits, explicit suffixes and checked arithmetic.

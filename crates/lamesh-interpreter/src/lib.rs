@@ -1,11 +1,12 @@
 //! Interpreter for validated LIR.
 use lamesh_ir::{self as ir, Instruction, Operand, Program};
-use lamesh_parser::{BinOp, UnaryOp};
+use lamesh_parser::{BinOp, IntValue, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     String(String),
     Integer(i64),
+    TypedInteger(IntValue),
     Float(u64),
     Float32(u32),
     Bool(bool),
@@ -14,6 +15,7 @@ fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
     match op {
         Operand::String(s) => Value::String(s.clone()),
         Operand::Integer(i) => Value::Integer(*i),
+        Operand::TypedInteger(i) => Value::TypedInteger(*i),
         Operand::Float(bits) => Value::Float(*bits),
         Operand::Float32(bits) => Value::Float32(*bits),
         Operand::Bool(b) => Value::Bool(*b),
@@ -80,6 +82,46 @@ fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Dia
             return Err(Diagnostic::new("E0503", "non-finite F64 result", span));
         }
         return Ok(Value::Float(result.to_bits()));
+    }
+    if let (Value::TypedInteger(a), Value::TypedInteger(b)) = (&left, &right) {
+        macro_rules! apply {
+            ($a:expr, $b:expr, $variant:ident) => {{
+                let (a, b) = (*$a, *$b);
+                match op {
+                    BinOp::Less => return Ok(Value::Bool(a < b)),
+                    BinOp::LessEqual => return Ok(Value::Bool(a <= b)),
+                    BinOp::Greater => return Ok(Value::Bool(a > b)),
+                    BinOp::GreaterEqual => return Ok(Value::Bool(a >= b)),
+                    _ => {}
+                }
+                if matches!(op, BinOp::Div | BinOp::Rem) && b == 0 {
+                    return Err(Diagnostic::new("E0501", "division by zero", span));
+                }
+                let n = match op {
+                    BinOp::Add => a.checked_add(b),
+                    BinOp::Sub => a.checked_sub(b),
+                    BinOp::Mul => a.checked_mul(b),
+                    BinOp::Div => a.checked_div(b),
+                    BinOp::Rem => a.checked_rem(b),
+                    _ => unreachable!("validated operator"),
+                };
+                return n
+                    .map(|n| Value::TypedInteger(IntValue::$variant(n)))
+                    .ok_or_else(|| Diagnostic::new("E0500", "integer arithmetic overflow", span));
+            }};
+        }
+        match (a, b) {
+            (IntValue::I8(a), IntValue::I8(b)) => apply!(a, b, I8),
+            (IntValue::I16(a), IntValue::I16(b)) => apply!(a, b, I16),
+            (IntValue::I32(a), IntValue::I32(b)) => apply!(a, b, I32),
+            (IntValue::I128(a), IntValue::I128(b)) => apply!(a, b, I128),
+            (IntValue::U8(a), IntValue::U8(b)) => apply!(a, b, U8),
+            (IntValue::U16(a), IntValue::U16(b)) => apply!(a, b, U16),
+            (IntValue::U32(a), IntValue::U32(b)) => apply!(a, b, U32),
+            (IntValue::U64(a), IntValue::U64(b)) => apply!(a, b, U64),
+            (IntValue::U128(a), IntValue::U128(b)) => apply!(a, b, U128),
+            _ => unreachable!("validated integer types"),
+        }
     }
     if let (Value::Integer(a), Value::Integer(b)) = (left, right) {
         match op {
@@ -160,6 +202,24 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                             Diagnostic::new("E0500", "I64 arithmetic overflow", *span)
                         })?)
                     }
+                    (UnaryOp::Neg, Value::TypedInteger(number)) => {
+                        let overflow =
+                            || Diagnostic::new("E0500", "integer arithmetic overflow", *span);
+                        let value = match number {
+                            IntValue::I8(n) => IntValue::I8(n.checked_neg().ok_or_else(overflow)?),
+                            IntValue::I16(n) => {
+                                IntValue::I16(n.checked_neg().ok_or_else(overflow)?)
+                            }
+                            IntValue::I32(n) => {
+                                IntValue::I32(n.checked_neg().ok_or_else(overflow)?)
+                            }
+                            IntValue::I128(n) => {
+                                IntValue::I128(n.checked_neg().ok_or_else(overflow)?)
+                            }
+                            _ => unreachable!("validated signed integer"),
+                        };
+                        Value::TypedInteger(value)
+                    }
                     (UnaryOp::Neg, Value::Float32(bits)) => {
                         Value::Float32((-f32::from_bits(bits)).to_bits())
                     }
@@ -223,6 +283,19 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 let s = match value(op, &frame.locals) {
                     Value::String(s) => s,
                     Value::Integer(i) => i.to_string(),
+                    Value::TypedInteger(i) => match i {
+                        IntValue::I8(n) => n.to_string(),
+                        IntValue::I16(n) => n.to_string(),
+                        IntValue::I32(n) => n.to_string(),
+                        IntValue::I128(n) => n.to_string(),
+                        IntValue::U8(n) => n.to_string(),
+                        IntValue::U16(n) => n.to_string(),
+                        IntValue::U32(n) => n.to_string(),
+                        IntValue::U64(n) => n.to_string(),
+                        IntValue::U128(n) => n.to_string(),
+                        IntValue::I64(n) => n.to_string(),
+                    },
+
                     Value::Float32(bits) => f32::from_bits(bits).to_string(),
                     Value::Float(bits) => f64::from_bits(bits).to_string(),
                     Value::Bool(b) => b.to_string(),
