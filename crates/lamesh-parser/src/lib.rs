@@ -22,12 +22,24 @@ pub enum Type {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
+    And,
+    Or,
+    NotEqual,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Rem,
     Add,
     Sub,
     Mul,
     Div,
     Equal,
     Less,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
 }
 #[derive(Debug)]
 pub enum Expr {
@@ -37,6 +49,7 @@ pub enum Expr {
     Name(String, Span),
     Call(String, Vec<Expr>, Span),
     Binary(Box<Expr>, BinOp, Box<Expr>, Span),
+    Unary(UnaryOp, Box<Expr>, Span),
 }
 impl Expr {
     pub fn span(&self) -> Span {
@@ -46,7 +59,8 @@ impl Expr {
             | Self::Bool(_, s)
             | Self::Name(_, s)
             | Self::Call(_, _, s)
-            | Self::Binary(_, _, _, s) => *s,
+            | Self::Binary(_, _, _, s)
+            | Self::Unary(_, _, s) => *s,
         }
     }
 }
@@ -198,7 +212,38 @@ impl Parser<'_> {
     }
     fn expr(&mut self, min_bp: u8) -> Result<Expr, Diagnostic> {
         let t = self.current().clone();
-        let mut left = match t.kind {
+        let left = match t.kind {
+            Kind::Minus | Kind::Bang => {
+                self.pos += 1;
+                let op = if t.kind == Kind::Minus {
+                    UnaryOp::Neg
+                } else {
+                    UnaryOp::Not
+                };
+                // The magnitude of I64::MIN cannot be represented as a positive I64.
+                if op == UnaryOp::Neg {
+                    if let Kind::Integer(ref digits) = self.current().kind {
+                        if digits == "9223372036854775808" {
+                            let end = self.current().span.end;
+                            self.pos += 1;
+                            let literal = Expr::Integer(
+                                i64::MIN,
+                                Span {
+                                    start: t.span.start,
+                                    end,
+                                },
+                            );
+                            return self.expr_tail(literal, min_bp);
+                        }
+                    }
+                }
+                let operand = self.expr(9)?;
+                let span = Span {
+                    start: t.span.start,
+                    end: operand.span().end,
+                };
+                Expr::Unary(op, Box::new(operand), span)
+            }
             Kind::Ident(s) => {
                 self.pos += 1;
                 if self.current().kind == Kind::LParen {
@@ -251,14 +296,24 @@ impl Parser<'_> {
             }
             _ => return Err(Diagnostic::new("E0100", "expected expression", t.span)),
         };
+        self.expr_tail(left, min_bp)
+    }
+    fn expr_tail(&mut self, mut left: Expr, min_bp: u8) -> Result<Expr, Diagnostic> {
         loop {
             let (op, bp) = match self.current().kind {
-                Kind::EqualEqual => (BinOp::Equal, 1),
-                Kind::Less => (BinOp::Less, 1),
-                Kind::Plus => (BinOp::Add, 3),
-                Kind::Minus => (BinOp::Sub, 3),
-                Kind::Star => (BinOp::Mul, 5),
-                Kind::Slash => (BinOp::Div, 5),
+                Kind::OrOr => (BinOp::Or, 1),
+                Kind::AndAnd => (BinOp::And, 2),
+                Kind::EqualEqual => (BinOp::Equal, 3),
+                Kind::NotEqual => (BinOp::NotEqual, 3),
+                Kind::Less => (BinOp::Less, 4),
+                Kind::LessEqual => (BinOp::LessEqual, 4),
+                Kind::Greater => (BinOp::Greater, 4),
+                Kind::GreaterEqual => (BinOp::GreaterEqual, 4),
+                Kind::Plus => (BinOp::Add, 5),
+                Kind::Minus => (BinOp::Sub, 5),
+                Kind::Star => (BinOp::Mul, 7),
+                Kind::Slash => (BinOp::Div, 7),
+                Kind::Percent => (BinOp::Rem, 7),
                 _ => break,
             };
             if bp < min_bp {

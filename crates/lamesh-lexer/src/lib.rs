@@ -5,6 +5,14 @@ pub enum Kind {
     Ident(String),
     Integer(String),
     Bool(bool),
+    Bang,
+    AndAnd,
+    OrOr,
+    Percent,
+    NotEqual,
+    LessEqual,
+    Greater,
+    GreaterEqual,
     Plus,
     Minus,
     Star,
@@ -156,6 +164,29 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 ':' => Kind::Colon,
                 ',' => Kind::Comma,
                 ';' => Kind::Semicolon,
+                '!' if source[i..].starts_with('=') => {
+                    i += 1;
+                    Kind::NotEqual
+                }
+                '!' => Kind::Bang,
+                '&' if source[i..].starts_with('&') => {
+                    i += 1;
+                    Kind::AndAnd
+                }
+                '|' if source[i..].starts_with('|') => {
+                    i += 1;
+                    Kind::OrOr
+                }
+                '%' => Kind::Percent,
+                '<' if source[i..].starts_with('=') => {
+                    i += 1;
+                    Kind::LessEqual
+                }
+                '>' if source[i..].starts_with('=') => {
+                    i += 1;
+                    Kind::GreaterEqual
+                }
+                '>' => Kind::Greater,
                 '=' if source[i..].starts_with('=') => {
                     i += 1;
                     Kind::EqualEqual

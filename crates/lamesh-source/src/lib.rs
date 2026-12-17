@@ -123,3 +123,29 @@ mod tests {
         assert_eq!(manager.get(id).unwrap().position(0), Some((1, 1)));
     }
 }
+
+/// Explain a diagnostic code emitted by the implemented subset.
+pub fn explain(code: &str) -> Option<&'static str> {
+    match code {
+        "E0001" => Some("A string literal is missing its closing quote."),
+        "E0002" => Some("A string literal contains an unsupported escape sequence."),
+        "E0003" => Some("The lexer encountered an unsupported character."),
+        "E0004" => Some("A block comment is missing its closing delimiter."),
+        "E0005" => Some("An integer literal is outside the I64 range."),
+        "E0100" => Some("The source does not match the expected syntax."),
+        "E0101" => Some("The main function is missing or has an invalid declaration."),
+        "E0102" => Some("A statement is not supported in this position."),
+        "E0200" => Some("A referenced binding or function was not found."),
+        "E0201" => Some("The declared type is not supported."),
+        "E0202" => Some("A binding, function, or parameter is declared more than once."),
+        "E0203" => Some("A value or operand has an incompatible type."),
+        "E0204" => Some("An assignment targets an immutable binding."),
+        "E0205" => Some("A function call has the wrong number of arguments."),
+        "E0206" => Some("A return statement or function control flow is invalid."),
+        "E0400" => Some("The LIR failed validation and cannot be executed."),
+        "E0500" => Some("An I64 arithmetic operation overflowed."),
+        "E0501" => Some("An integer division or remainder used zero as the divisor."),
+        "E0502" => Some("The maximum function call depth was exceeded."),
+        _ => None,
+    }
+}

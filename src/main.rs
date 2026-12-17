@@ -7,8 +7,20 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.len() == 2 && (args[1] == "help" || args[1] == "--help") {
-        println!("Usage: lamesh <run|check|ir> FILE\n       lamesh <version|help>");
+        println!("Usage: lamesh <run|check|ir> FILE\n       lamesh explain ERROR_CODE\n       lamesh <version|help>");
         return ExitCode::SUCCESS;
+    }
+    if args.len() == 3 && args[1] == "explain" {
+        return match lamesh::source::explain(&args[2]) {
+            Some(description) => {
+                println!("{}: {description}", args[2]);
+                ExitCode::SUCCESS
+            }
+            None => {
+                eprintln!("Unknown diagnostic code: {}", args[2]);
+                ExitCode::FAILURE
+            }
+        };
     }
     if args.len() != 3 || !["run", "check", "ir"].contains(&args[1].as_str()) {
         eprintln!("Usage: lamesh <run|check|ir> FILE");

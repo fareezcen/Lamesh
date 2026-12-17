@@ -1,6 +1,6 @@
 //! Interpreter for validated LIR.
 use lamesh_ir::{self as ir, Instruction, Operand, Program};
-use lamesh_parser::BinOp;
+use lamesh_parser::{BinOp, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
@@ -19,14 +19,18 @@ fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
     }
 }
 fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Diagnostic> {
-    if op == BinOp::Equal {
-        return Ok(Value::Bool(left == right));
+    if matches!(op, BinOp::Equal | BinOp::NotEqual) {
+        return Ok(Value::Bool((left == right) == (op == BinOp::Equal)));
     }
     if let (Value::Integer(a), Value::Integer(b)) = (left, right) {
-        if op == BinOp::Less {
-            return Ok(Value::Bool(a < b));
+        match op {
+            BinOp::Less => return Ok(Value::Bool(a < b)),
+            BinOp::LessEqual => return Ok(Value::Bool(a <= b)),
+            BinOp::Greater => return Ok(Value::Bool(a > b)),
+            BinOp::GreaterEqual => return Ok(Value::Bool(a >= b)),
+            _ => {}
         }
-        if op == BinOp::Div && b == 0 {
+        if matches!(op, BinOp::Div | BinOp::Rem) && b == 0 {
             return Err(Diagnostic::new("E0501", "division by zero", span));
         }
         let n = match op {
@@ -34,6 +38,7 @@ fn binary(op: BinOp, left: Value, right: Value, span: Span) -> Result<Value, Dia
             BinOp::Sub => a.checked_sub(b),
             BinOp::Mul => a.checked_mul(b),
             BinOp::Div => a.checked_div(b),
+            BinOp::Rem => a.checked_rem(b),
             _ => unreachable!("validated operator"),
         };
         return n
@@ -83,6 +88,23 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     value(right, &frame.locals),
                     *span,
                 )?);
+            }
+            Instruction::Unary {
+                dst,
+                op,
+                operand,
+                span,
+            } => {
+                let result = match (op, value(operand, &frame.locals)) {
+                    (UnaryOp::Neg, Value::Integer(n)) => {
+                        Value::Integer(n.checked_neg().ok_or_else(|| {
+                            Diagnostic::new("E0500", "I64 arithmetic overflow", *span)
+                        })?)
+                    }
+                    (UnaryOp::Not, Value::Bool(b)) => Value::Bool(!b),
+                    _ => unreachable!("LIR validation guarantees operand type"),
+                };
+                frame.locals[*dst] = Some(result);
             }
             Instruction::BranchFalse { condition, target } => {
                 if value(condition, &frame.locals) == Value::Bool(false) {

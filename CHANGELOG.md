@@ -9,3 +9,4 @@
 - Added if/else statements and control-flow-aware LIR validation.
 - Added mutable bindings, assignment, while loops and validation of cyclic control flow.
 - Added typed functions, calls, return statements, recursion, and isolated interpreter frames.
+- Added unary, ordering, equality, remainder and short-circuit logical operators, plus `lamesh explain`.

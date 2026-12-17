@@ -1,5 +1,5 @@
 //! Typed control-flow LIR, lowering and validation.
-use lamesh_parser::{BinOp, Expr, Program as Ast, Stmt, Type};
+use lamesh_parser::{BinOp, Expr, Program as Ast, Stmt, Type, UnaryOp};
 use lamesh_source::{Diagnostic, Span};
 use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +17,12 @@ pub enum Instruction {
         op: BinOp,
         left: Operand,
         right: Operand,
+        span: Span,
+    },
+    Unary {
+        dst: usize,
+        op: UnaryOp,
+        operand: Operand,
         span: Span,
     },
     Print(Operand),
@@ -48,13 +54,17 @@ pub struct Function {
 }
 fn binary_type(op: BinOp, left: Type, right: Type) -> Option<Type> {
     match op {
-        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
             if left == Type::I64 && right == Type::I64 =>
         {
             Some(Type::I64)
         }
-        BinOp::Less if left == Type::I64 && right == Type::I64 => Some(Type::Bool),
-        BinOp::Equal if left == right => Some(Type::Bool),
+        BinOp::Less | BinOp::LessEqual | BinOp::Greater | BinOp::GreaterEqual
+            if left == Type::I64 && right == Type::I64 =>
+        {
+            Some(Type::Bool)
+        }
+        BinOp::Equal | BinOp::NotEqual if left == right => Some(Type::Bool),
         _ => None,
     }
 }
@@ -105,6 +115,73 @@ impl Lower {
                     span: *span,
                 });
                 Ok((Operand::Local(dst), result))
+            }
+            Expr::Unary(op, expr, span) => {
+                let (operand, ty) = self.expr(expr)?;
+                if !matches!(
+                    (op, ty),
+                    (UnaryOp::Neg, Type::I64) | (UnaryOp::Not, Type::Bool)
+                ) {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        format!("invalid operand {ty:?} for {op:?}"),
+                        *span,
+                    ));
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions.push(Instruction::Unary {
+                    dst,
+                    op: *op,
+                    operand,
+                    span: *span,
+                });
+                Ok((Operand::Local(dst), ty))
+            }
+            Expr::Binary(l, op @ (BinOp::And | BinOp::Or), r, span) => {
+                let (left, lt) = self.expr(l)?;
+                if lt != Type::Bool {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "logical operands must be Bool",
+                        l.span(),
+                    ));
+                }
+                let dst = self.locals;
+                self.locals += 1;
+                self.instructions
+                    .push(Instruction::Store(dst, left.clone()));
+                let branch = self.instructions.len();
+                self.instructions.push(Instruction::BranchFalse {
+                    condition: left,
+                    target: 0,
+                });
+                let jump = if *op == BinOp::Or {
+                    let i = self.instructions.len();
+                    self.instructions.push(Instruction::Jump(0));
+                    Some(i)
+                } else {
+                    None
+                };
+                let rhs_start = self.instructions.len();
+                let (right, rt) = self.expr(r)?;
+                if rt != Type::Bool {
+                    return Err(Diagnostic::new(
+                        "E0203",
+                        "logical operands must be Bool",
+                        r.span(),
+                    ));
+                }
+                self.instructions.push(Instruction::Store(dst, right));
+                let end = self.instructions.len();
+                if let Instruction::BranchFalse { target, .. } = &mut self.instructions[branch] {
+                    *target = if *op == BinOp::And { end } else { rhs_start };
+                }
+                if let Some(i) = jump {
+                    self.instructions[i] = Instruction::Jump(end);
+                }
+                let _ = span;
+                Ok((Operand::Local(dst), Type::Bool))
             }
             Expr::Binary(l, op, r, span) => {
                 let (left, lt) = self.expr(l)?;
@@ -406,6 +483,18 @@ fn validate_code(
                     operand_type(right, &locals)?,
                 )
                 .ok_or_else(invalid)?;
+                write_local(&mut locals, *dst, ty)?;
+            }
+            Instruction::Unary {
+                dst, op, operand, ..
+            } => {
+                let ty = operand_type(operand, &locals)?;
+                if !matches!(
+                    (op, ty),
+                    (UnaryOp::Neg, Type::I64) | (UnaryOp::Not, Type::Bool)
+                ) {
+                    return Err(invalid());
+                }
                 write_local(&mut locals, *dst, ty)?;
             }
             Instruction::Call {
