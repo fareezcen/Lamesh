@@ -37,6 +37,7 @@ fn forged_wrong_variant_extraction_is_diagnostic() {
         vec![("A".into(), vec![Type::I64]), ("B".into(), vec![])],
     );
     let p = Program {
+        types: vec![ty.clone()],
         locals: 2,
         functions: vec![],
         instructions: vec![

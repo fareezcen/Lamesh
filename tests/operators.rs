@@ -52,6 +52,7 @@ fn unary_boundaries_and_type_errors() {
 #[test]
 fn forged_logical_binary_is_rejected() {
     let p = Program {
+        types: vec![],
         locals: 1,
         functions: vec![],
         instructions: vec![Instruction::Binary {

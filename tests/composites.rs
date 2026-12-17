@@ -28,6 +28,7 @@ fn invalid_composites_and_bounds_are_rejected() {
 #[test]
 fn invalid_ir_array_access_is_rejected() {
     let p = Program {
+        types: vec![],
         functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Index {
@@ -90,7 +91,7 @@ fn structs_and_enums_reject_invalid_declarations_and_uses() {
             "struct P { x: I64 } fn main() { let p: P = P { x: 1 }; print(p.y); }",
             "E0200",
         ),
-        ("struct P { x: P } fn main() {}", "E0201"),
+        ("struct P { x: Missing } fn main() {}", "E0201"),
     ] {
         assert_eq!(lamesh::compile(s).unwrap_err().code, code, "{s}");
     }
@@ -113,6 +114,7 @@ fn invalid_record_and_enum_ir_are_rejected() {
     ];
     for instruction in types {
         let p = Program {
+            types: vec![],
             functions: vec![],
             locals: 1,
             instructions: vec![instruction],
@@ -131,6 +133,7 @@ fn struct_fields_are_evaluated_in_source_order() {
 fn invalid_empty_array_element_type_is_rejected() {
     use lamesh::parser::Type;
     let p = Program {
+        types: vec![],
         functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Array {

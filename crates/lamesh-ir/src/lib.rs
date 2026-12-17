@@ -100,6 +100,7 @@ pub struct Program {
     pub locals: usize,
     pub instructions: Vec<Instruction>,
     pub functions: Vec<Function>,
+    pub types: Vec<Type>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
@@ -159,13 +160,17 @@ struct Lower {
 }
 fn resolve_type(ty: &Type, types: &HashMap<String, Type>) -> Result<Type, Diagnostic> {
     match ty {
-        Type::Named(name) => types.get(name).cloned().ok_or_else(|| {
-            Diagnostic::new(
-                "E0201",
-                format!("unknown type {name}"),
-                Span { start: 0, end: 0 },
-            )
-        }),
+        Type::Named(name) => {
+            if types.contains_key(name) {
+                Ok(ty.clone())
+            } else {
+                Err(Diagnostic::new(
+                    "E0201",
+                    format!("unknown type {name}"),
+                    Span { start: 0, end: 0 },
+                ))
+            }
+        }
         Type::Array(t, n) => Ok(Type::Array(Box::new(resolve_type(t, types)?), *n)),
         Type::Tuple(ts) => Ok(Type::Tuple(
             ts.iter()
@@ -283,7 +288,7 @@ impl Lower {
                     ty: ty.clone(),
                     values: operands,
                 });
-                Ok((Operand::Local(dst), ty))
+                Ok((Operand::Local(dst), Type::Named(name.clone())))
             }
             Expr::Variant(name, variant, args, span) => {
                 let ty = self.types.get(name).cloned().ok_or_else(|| {
@@ -326,11 +331,15 @@ impl Lower {
                     variant: index,
                     values,
                 });
-                Ok((Operand::Local(dst), ty))
+                Ok((Operand::Local(dst), Type::Named(name.clone())))
             }
             Expr::Member(base, field, span) => {
                 let (record, ty) = self.expr(base)?;
-                let Type::Struct(_, fields) = ty else {
+                let schema = match &ty {
+                    Type::Named(name) => self.types.get(name).cloned().unwrap_or(ty.clone()),
+                    _ => ty.clone(),
+                };
+                let Type::Struct(_, fields) = schema else {
                     return Err(Diagnostic::new(
                         "E0203",
                         "field access requires struct",
@@ -661,7 +670,11 @@ impl Lower {
                 }
                 Stmt::Match { value, arms, span } => {
                     let (operand, ty) = self.expr(value)?;
-                    let Type::Enum(enum_name, variants) = ty else {
+                    let schema = match &ty {
+                        Type::Named(name) => self.types.get(name).cloned().unwrap_or(ty.clone()),
+                        _ => ty.clone(),
+                    };
+                    let Type::Enum(enum_name, variants) = schema else {
                         return Err(Diagnostic::new(
                             "E0203",
                             "match requires an enum value",
@@ -822,7 +835,13 @@ impl Lower {
                     }
                     let mut path = Vec::new();
                     for field in fields {
-                        let Type::Struct(_, schema) = ty else {
+                        let schema_type = match &ty {
+                            Type::Named(name) => {
+                                self.types.get(name).cloned().unwrap_or(ty.clone())
+                            }
+                            _ => ty.clone(),
+                        };
+                        let Type::Struct(_, schema) = schema_type else {
                             return Err(Diagnostic::new(
                                 "E0203",
                                 "field assignment requires a struct",
@@ -919,15 +938,7 @@ impl Lower {
 fn declaration_type(
     name: &str,
     declarations: &HashMap<String, &lamesh_parser::Declaration>,
-    stack: &mut Vec<String>,
 ) -> Result<Type, Diagnostic> {
-    if stack.iter().any(|n| n == name) {
-        return Err(Diagnostic::new(
-            "E0201",
-            "recursive value type is not supported",
-            Span { start: 0, end: 0 },
-        ));
-    }
     let decl = declarations.get(name).ok_or_else(|| {
         Diagnostic::new(
             "E0201",
@@ -935,18 +946,26 @@ fn declaration_type(
             Span { start: 0, end: 0 },
         )
     })?;
-    stack.push(name.to_owned());
     fn field_type(
         ty: &Type,
         decls: &HashMap<String, &lamesh_parser::Declaration>,
-        stack: &mut Vec<String>,
     ) -> Result<Type, Diagnostic> {
         match ty {
-            Type::Named(n) => declaration_type(n, decls, stack),
-            Type::Array(t, n) => Ok(Type::Array(Box::new(field_type(t, decls, stack)?), *n)),
+            Type::Named(n) => {
+                if decls.contains_key(n) {
+                    Ok(ty.clone())
+                } else {
+                    Err(Diagnostic::new(
+                        "E0201",
+                        format!("unknown type {n}"),
+                        Span { start: 0, end: 0 },
+                    ))
+                }
+            }
+            Type::Array(t, n) => Ok(Type::Array(Box::new(field_type(t, decls)?), *n)),
             Type::Tuple(ts) => Ok(Type::Tuple(
                 ts.iter()
-                    .map(|t| field_type(t, decls, stack))
+                    .map(|t| field_type(t, decls))
                     .collect::<Result<_, _>>()?,
             )),
             _ => Ok(ty.clone()),
@@ -964,7 +983,7 @@ fn declaration_type(
                         Span { start: 0, end: 0 },
                     ));
                 }
-                resolved.push((field.clone(), field_type(ty, declarations, stack)?));
+                resolved.push((field.clone(), field_type(ty, declarations)?));
             }
             Type::Struct(name.to_owned(), resolved)
         }
@@ -984,7 +1003,7 @@ fn declaration_type(
                         name.clone(),
                         fields
                             .iter()
-                            .map(|ty| field_type(ty, declarations, stack))
+                            .map(|ty| field_type(ty, declarations))
                             .collect::<Result<Vec<_>, _>>()?,
                     ))
                 })
@@ -992,7 +1011,6 @@ fn declaration_type(
             Type::Enum(name.to_owned(), resolved)
         }
     };
-    stack.pop();
     Ok(result)
 }
 /// Resolve names, check types, and lower to validated LIR.
@@ -1013,10 +1031,7 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
     }
     let mut types = HashMap::new();
     for name in declarations.keys() {
-        types.insert(
-            name.clone(),
-            declaration_type(name, &declarations, &mut Vec::new())?,
-        );
+        types.insert(name.clone(), declaration_type(name, &declarations)?);
     }
     let mut signatures = HashMap::new();
     for (index, function) in ast.functions.iter().enumerate() {
@@ -1072,6 +1087,8 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
             instructions: lower.instructions,
         });
     }
+    let mut type_list: Vec<Type> = types.values().cloned().collect();
+    type_list.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
     let mut lower = Lower {
         names: HashMap::new(),
         instructions: Vec::new(),
@@ -1085,6 +1102,7 @@ pub fn lower(ast: &Ast) -> Result<Program, Diagnostic> {
         locals: lower.locals,
         instructions: lower.instructions,
         functions,
+        types: type_list,
     };
     validate(&p).map_err(|_| {
         Diagnostic::new(
@@ -1125,31 +1143,58 @@ fn write_local(locals: &mut [Option<Type>], i: usize, ty: Type) -> Result<(), Di
     *slot = Some(ty);
     Ok(())
 }
-fn valid_type(ty: &Type) -> bool {
+fn valid_type(ty: &Type, types: &HashMap<String, Type>) -> bool {
     match ty {
-        Type::Named(_) => false,
-        Type::Array(element, _) => valid_type(element),
-        Type::Tuple(elements) => elements.iter().all(valid_type),
-        Type::Struct(name, fields) => {
-            let mut names = std::collections::HashSet::new();
-            !name.is_empty()
-                && fields
-                    .iter()
-                    .all(|(field, ty)| !field.is_empty() && names.insert(field) && valid_type(ty))
-        }
-        Type::Enum(name, variants) => {
-            let mut names = std::collections::HashSet::new();
-            !name.is_empty()
-                && variants.iter().all(|(v, fields)| {
-                    !v.is_empty() && names.insert(v) && fields.iter().all(valid_type)
-                })
-        }
+        Type::Named(name) => types.contains_key(name),
+        Type::Array(element, _) => valid_type(element, types),
+        Type::Tuple(elements) => elements.iter().all(|ty| valid_type(ty, types)),
+        Type::Struct(_, _) | Type::Enum(_, _) => false,
         _ => true,
     }
 }
-/// Reject invalid reads, writes, and type combinations before execution.
+fn schema<'a>(ty: &Type, types: &'a HashMap<String, Type>) -> Result<&'a Type, Diagnostic> {
+    let Type::Named(name) = ty else {
+        return Err(invalid());
+    };
+    types.get(name).ok_or_else(invalid)
+}
+/// Reject invalid schemas, reads, writes, and type combinations before execution.
 pub fn validate(p: &Program) -> Result<(), Diagnostic> {
-    validate_code(&p.instructions, p.locals, &[], None, &p.functions)?;
+    let mut types = HashMap::new();
+    for ty in &p.types {
+        let name = match ty {
+            Type::Struct(name, _) | Type::Enum(name, _) if !name.is_empty() => name,
+            _ => return Err(invalid()),
+        };
+        if types.insert(name.clone(), ty.clone()).is_some() {
+            return Err(invalid());
+        }
+    }
+    for ty in &p.types {
+        match ty {
+            Type::Struct(_, fields) => {
+                let mut names = std::collections::HashSet::new();
+                for (name, ty) in fields {
+                    if name.is_empty() || !names.insert(name) || !valid_type(ty, &types) {
+                        return Err(invalid());
+                    }
+                }
+            }
+            Type::Enum(_, variants) => {
+                let mut names = std::collections::HashSet::new();
+                for (name, fields) in variants {
+                    if name.is_empty()
+                        || !names.insert(name)
+                        || fields.iter().any(|t| !valid_type(t, &types))
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    validate_code(&p.instructions, p.locals, &[], None, &p.functions, &types)?;
     for function in &p.functions {
         validate_code(
             &function.instructions,
@@ -1157,6 +1202,7 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
             &function.params,
             Some(function.result.clone()),
             &p.functions,
+            &types,
         )?;
     }
     Ok(())
@@ -1167,8 +1213,10 @@ fn validate_code(
     params: &[Type],
     result: Option<Type>,
     functions: &[Function],
+    types: &HashMap<String, Type>,
 ) -> Result<(), Diagnostic> {
-    if params.iter().any(|ty| !valid_type(ty)) || result.as_ref().is_some_and(|ty| !valid_type(ty))
+    if params.iter().any(|ty| !valid_type(ty, types))
+        || result.as_ref().is_some_and(|ty| !valid_type(ty, types))
     {
         return Err(invalid());
     }
@@ -1195,7 +1243,8 @@ fn validate_code(
                 value,
                 variant,
             } => {
-                let Type::Enum(_, variants) = operand_type(value, &locals)? else {
+                let operand_ty = operand_type(value, &locals)?;
+                let Type::Enum(_, variants) = schema(&operand_ty, types)? else {
                     return Err(invalid());
                 };
                 if *variant >= variants.len() {
@@ -1209,7 +1258,8 @@ fn validate_code(
                 variant,
                 field,
             } => {
-                let Type::Enum(_, variants) = operand_type(value, &locals)? else {
+                let operand_ty = operand_type(value, &locals)?;
+                let Type::Enum(_, variants) = schema(&operand_ty, types)? else {
                     return Err(invalid());
                 };
                 let ty = variants
@@ -1225,7 +1275,7 @@ fn validate_code(
                 }
                 let mut ty = operand_type(&Operand::Local(*local), &locals)?;
                 for index in path {
-                    let Type::Struct(_, fields) = ty else {
+                    let Type::Struct(_, fields) = schema(&ty, types)? else {
                         return Err(invalid());
                     };
                     ty = fields
@@ -1238,12 +1288,12 @@ fn validate_code(
                 }
             }
             Instruction::Record { dst, ty, values } => {
-                if !valid_type(ty) {
-                    return Err(invalid());
-                }
-                let Type::Struct(_, fields) = ty else {
+                let Type::Struct(name, fields) = ty else {
                     return Err(invalid());
                 };
+                if types.get(name) != Some(ty) {
+                    return Err(invalid());
+                }
                 if fields.len() != values.len() {
                     return Err(invalid());
                 }
@@ -1252,7 +1302,7 @@ fn validate_code(
                         return Err(invalid());
                     }
                 }
-                write_local(&mut locals, *dst, ty.clone())?;
+                write_local(&mut locals, *dst, Type::Named(name.clone()))?;
             }
             Instruction::Variant {
                 dst,
@@ -1260,12 +1310,12 @@ fn validate_code(
                 variant,
                 values,
             } => {
-                if !valid_type(ty) {
-                    return Err(invalid());
-                }
-                let Type::Enum(_, variants) = ty else {
+                let Type::Enum(name, variants) = ty else {
                     return Err(invalid());
                 };
+                if types.get(name) != Some(ty) {
+                    return Err(invalid());
+                }
                 let payload = &variants.get(*variant).ok_or_else(invalid)?.1;
                 if values.len() != payload.len() {
                     return Err(invalid());
@@ -1275,10 +1325,11 @@ fn validate_code(
                         return Err(invalid());
                     }
                 }
-                write_local(&mut locals, *dst, ty.clone())?;
+                write_local(&mut locals, *dst, Type::Named(name.clone()))?;
             }
             Instruction::Member { dst, record, field } => {
-                let Type::Struct(_, fields) = operand_type(record, &locals)? else {
+                let record_type = operand_type(record, &locals)?;
+                let Type::Struct(_, fields) = schema(&record_type, types)? else {
                     return Err(invalid());
                 };
                 let ty = fields
@@ -1292,7 +1343,7 @@ fn validate_code(
                 values,
                 element,
             } => {
-                if !valid_type(element) {
+                if !valid_type(element, types) {
                     return Err(invalid());
                 }
                 let ty = element.clone();
@@ -1429,6 +1480,7 @@ mod tests {
     #[test]
     fn rejects_out_of_range_destination() {
         let p = Program {
+            types: vec![],
             functions: vec![],
             locals: 0,
             instructions: vec![Instruction::Store(0, Operand::String("x".into()))],

@@ -108,6 +108,7 @@ fn unsigned_underflow_and_type_mixing_rejected() {
 #[test]
 fn forged_ir_cannot_mix_widths() {
     let p = Program {
+        types: vec![],
         functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Binary {

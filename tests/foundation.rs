@@ -61,6 +61,7 @@ fn bitwise_and_shifts_are_width_checked() {
 #[test]
 fn invalid_ir_bitwise_operands_are_rejected() {
     let p = Program {
+        types: vec![],
         functions: vec![],
         locals: 1,
         instructions: vec![Instruction::Binary {

@@ -58,6 +58,7 @@ fn invalid_ir_calls_are_rejected() {
         instructions: vec![Instruction::Return(Operand::Local(0))],
     };
     let program = Program {
+        types: vec![],
         locals: 1,
         functions: vec![f],
         instructions: vec![Instruction::Call {

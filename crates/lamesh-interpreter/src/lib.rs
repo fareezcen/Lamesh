@@ -30,6 +30,27 @@ fn value(op: &Operand, locals: &[Option<Value>]) -> Value {
             .expect("LIR validation guarantees initialized locals"),
     }
 }
+const MAX_VALUE_DEPTH: usize = 256;
+fn check_depth(root: &Value) -> Result<(), Diagnostic> {
+    let mut pending = vec![(root, 1usize)];
+    while let Some((value, depth)) = pending.pop() {
+        if depth > MAX_VALUE_DEPTH {
+            return Err(Diagnostic::new(
+                "E0508",
+                "composite value depth exceeded",
+                Span { start: 0, end: 0 },
+            ));
+        }
+        match value {
+            Value::Array(values) | Value::Tuple(values) | Value::Variant(_, _, _, values) => {
+                pending.extend(values.iter().map(|v| (v, depth + 1)))
+            }
+            Value::Record(_, fields) => pending.extend(fields.iter().map(|(_, v)| (v, depth + 1))),
+            _ => {}
+        }
+    }
+    Ok(())
+}
 fn equal_values(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Float32(a), Value::Float32(b)) => f32::from_bits(*a) == f32::from_bits(*b),
@@ -348,6 +369,7 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     cursor = &mut fields[*index].1;
                 }
                 *cursor = replacement;
+                check_depth(frame.locals[*local].as_ref().expect("validated local"))?;
             }
             Instruction::Record { dst, ty, values } => {
                 let Type::Struct(name, fields) = ty else {
@@ -358,7 +380,9 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     .zip(values)
                     .map(|((name, _), operand)| (name.clone(), value(operand, &frame.locals)))
                     .collect();
-                frame.locals[*dst] = Some(Value::Record(name.clone(), fields));
+                let result = Value::Record(name.clone(), fields);
+                check_depth(&result)?;
+                frame.locals[*dst] = Some(result);
             }
             Instruction::Variant {
                 dst,
@@ -369,12 +393,14 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 let Type::Enum(name, variants) = ty else {
                     unreachable!("validated enum")
                 };
-                frame.locals[*dst] = Some(Value::Variant(
+                let result = Value::Variant(
                     name.clone(),
                     *variant,
                     variants[*variant].0.clone(),
                     values.iter().map(|v| value(v, &frame.locals)).collect(),
-                ));
+                );
+                check_depth(&result)?;
+                frame.locals[*dst] = Some(result);
             }
             Instruction::Member { dst, record, field } => {
                 let Value::Record(_, fields) = value(record, &frame.locals) else {
@@ -383,14 +409,14 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                 frame.locals[*dst] = Some(fields[*field].1.clone());
             }
             Instruction::Array { dst, values, .. } => {
-                frame.locals[*dst] = Some(Value::Array(
-                    values.iter().map(|v| value(v, &frame.locals)).collect(),
-                ));
+                let result = Value::Array(values.iter().map(|v| value(v, &frame.locals)).collect());
+                check_depth(&result)?;
+                frame.locals[*dst] = Some(result);
             }
             Instruction::Tuple { dst, values } => {
-                frame.locals[*dst] = Some(Value::Tuple(
-                    values.iter().map(|v| value(v, &frame.locals)).collect(),
-                ));
+                let result = Value::Tuple(values.iter().map(|v| value(v, &frame.locals)).collect());
+                check_depth(&result)?;
+                frame.locals[*dst] = Some(result);
             }
             Instruction::Index {
                 dst,
@@ -550,6 +576,7 @@ mod tests {
     #[test]
     fn executes_store_and_print_in_order() {
         let p = Program {
+            types: vec![],
             functions: vec![],
             locals: 1,
             instructions: vec![

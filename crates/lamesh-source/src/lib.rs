@@ -187,6 +187,7 @@ pub fn explain(code: &str) -> Option<&'static str> {
         "E0501" => Some("An integer division or remainder used zero as the divisor."),
         "E0505" => Some("An array index is outside its valid range."),
         "E0506" => Some("Printing composite values is not supported."),
+        "E0508" => Some("The maximum composite value nesting depth was exceeded."),
         "E0507" => Some("An enum payload access did not match the current variant."),
         "E0504" => Some("The shift count must be non-negative and less than the integer width."),
         "E0503" => Some("A floating-point operation produced a non-finite result."),

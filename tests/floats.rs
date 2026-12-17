@@ -57,6 +57,7 @@ fn ir_rejects_nonfinite_operands_and_type_mismatch() {
         (Operand::Float(1.0f64.to_bits()), Operand::Integer(1)),
     ] {
         let program = Program {
+            types: vec![],
             functions: vec![],
             locals: 1,
             instructions: vec![Instruction::Binary {
