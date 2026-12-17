@@ -1,8 +1,6 @@
 //! Recursive-descent parser for main, string bindings and print statements.
-use crate::{
-    lexer::{Kind, Token},
-    source::{Diagnostic, Span},
-};
+use lamesh_lexer::{Kind, Token};
+use lamesh_source::{Diagnostic, Span};
 #[derive(Debug)]
 pub struct Program {
     pub statements: Vec<Stmt>,
@@ -116,4 +114,14 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
     p.take(Kind::RBrace)?;
     p.take(Kind::Eof)?;
     Ok(Program { statements })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_tokens_after_main() {
+        let tokens = lamesh_lexer::lex("fn main() {} fn").unwrap();
+        assert_eq!(parse(&tokens).unwrap_err().code, "E0100");
+    }
 }

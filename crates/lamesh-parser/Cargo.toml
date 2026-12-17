@@ -1,0 +1,9 @@
+[package]
+name = "lamesh-parser"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+lamesh-source.workspace = true
+lamesh-lexer.workspace = true

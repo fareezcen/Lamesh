@@ -112,3 +112,14 @@ impl SourceManager {
         self.files.get(id.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_source_has_valid_eof_position() {
+        let mut manager = SourceManager::new();
+        let id = manager.add("empty", "");
+        assert_eq!(manager.get(id).unwrap().position(0), Some((1, 1)));
+    }
+}

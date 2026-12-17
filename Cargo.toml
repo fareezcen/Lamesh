@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "crates/*"]
 resolver = "2"
 
 [package]
@@ -8,3 +8,17 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Experimental LAMESH language foundation"
+
+[workspace.dependencies]
+lamesh-source = { path = "crates/lamesh-source" }
+lamesh-lexer = { path = "crates/lamesh-lexer" }
+lamesh-parser = { path = "crates/lamesh-parser" }
+lamesh-ir = { path = "crates/lamesh-ir" }
+lamesh-interpreter = { path = "crates/lamesh-interpreter" }
+
+[dependencies]
+lamesh-source.workspace = true
+lamesh-lexer.workspace = true
+lamesh-parser.workspace = true
+lamesh-ir.workspace = true
+lamesh-interpreter.workspace = true

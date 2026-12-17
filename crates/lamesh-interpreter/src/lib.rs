@@ -1,8 +1,6 @@
 //! Interpreter for validated LIR.
-use crate::{
-    ir::{self, Instruction, Operand, Program},
-    source::Diagnostic,
-};
+use lamesh_ir::{self as ir, Instruction, Operand, Program};
+use lamesh_source::Diagnostic;
 /// Validate and execute LIR, collecting print output.
 pub fn execute(program: &Program) -> Result<String, Diagnostic> {
     ir::validate(program)?;
@@ -22,4 +20,20 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
         }
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn executes_store_and_print_in_order() {
+        let program = Program {
+            locals: 1,
+            instructions: vec![
+                Instruction::Store(0, Operand::String("hello".into())),
+                Instruction::Print(Operand::Local(0)),
+            ],
+        };
+        assert_eq!(execute(&program).unwrap(), "hello\n");
+    }
 }

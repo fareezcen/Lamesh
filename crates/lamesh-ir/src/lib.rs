@@ -1,8 +1,6 @@
 //! Typed linear IR for the initial straight-line subset.
-use crate::{
-    parser::{Expr, Program as Ast, Stmt},
-    source::{Diagnostic, Span},
-};
+use lamesh_parser::{Expr, Program as Ast, Stmt};
+use lamesh_source::{Diagnostic, Span};
 use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
@@ -87,4 +85,17 @@ pub fn validate(p: &Program) -> Result<(), Diagnostic> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_out_of_range_destination() {
+        let program = Program {
+            locals: 0,
+            instructions: vec![Instruction::Store(0, Operand::String("x".into()))],
+        };
+        assert_eq!(validate(&program).unwrap_err().code, "E0400");
+    }
 }

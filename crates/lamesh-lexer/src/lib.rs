@@ -1,5 +1,5 @@
 //! UTF-8 lexer for the initial language subset.
-use crate::source::{Diagnostic, Span};
+use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Ident(String),
@@ -147,4 +147,13 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
         span: Span { start: i, end: i },
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bad_escape_is_diagnostic() {
+        assert_eq!(lex("\"\\q\"").unwrap_err().code, "E0002");
+    }
 }

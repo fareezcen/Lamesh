@@ -5,3 +5,45 @@ version = 4
 [[package]]
 name = "lamesh"
 version = "0.2.0"
+dependencies = [
+ "lamesh-interpreter",
+ "lamesh-ir",
+ "lamesh-lexer",
+ "lamesh-parser",
+ "lamesh-source",
+]
+
+[[package]]
+name = "lamesh-interpreter"
+version = "0.2.0"
+dependencies = [
+ "lamesh-ir",
+ "lamesh-source",
+]
+
+[[package]]
+name = "lamesh-ir"
+version = "0.2.0"
+dependencies = [
+ "lamesh-parser",
+ "lamesh-source",
+]
+
+[[package]]
+name = "lamesh-lexer"
+version = "0.2.0"
+dependencies = [
+ "lamesh-source",
+]
+
+[[package]]
+name = "lamesh-parser"
+version = "0.2.0"
+dependencies = [
+ "lamesh-lexer",
+ "lamesh-source",
+]
+
+[[package]]
+name = "lamesh-source"
+version = "0.2.0"

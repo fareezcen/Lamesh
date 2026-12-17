@@ -1,9 +1,9 @@
 //! Experimental implementation of the documented LAMESH milestone-one subset.
-pub mod interpreter;
-pub mod ir;
-pub mod lexer;
-pub mod parser;
-pub mod source;
+pub use lamesh_interpreter as interpreter;
+pub use lamesh_ir as ir;
+pub use lamesh_lexer as lexer;
+pub use lamesh_parser as parser;
+pub use lamesh_source as source;
 
 use source::Diagnostic;
 /// Compile source to validated LIR, or return a diagnostic.
