@@ -1,4 +1,5 @@
-use std::{env, fs, process::ExitCode};
+use lamesh::source::SourceManager;
+use std::{env, process::ExitCode};
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     if args.len() == 2 && (args[1] == "version" || args[1] == "--version") {
@@ -13,14 +14,19 @@ fn main() -> ExitCode {
         eprintln!("Usage: lamesh <run|check|ir> FILE");
         return ExitCode::FAILURE;
     }
-    let src = match fs::read_to_string(&args[2]) {
-        Ok(s) => s,
+    let mut sources = SourceManager::new();
+    let source_id = match sources.load(&args[2]) {
+        Ok(id) => id,
         Err(e) => {
             eprintln!("{}: {e}", args[2]);
             return ExitCode::FAILURE;
         }
     };
-    let result = lamesh::compile(&src).and_then(|ir| match args[1].as_str() {
+    let source = sources
+        .get(source_id)
+        .expect("registered source must exist");
+    let src = source.text();
+    let result = lamesh::compile(src).and_then(|ir| match args[1].as_str() {
         "run" => lamesh::interpreter::execute(&ir),
         "ir" => Ok(format!("{ir:#?}\n")),
         _ => Ok(String::new()),
@@ -31,7 +37,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            let (line, col) = e.position(&src);
+            let (line, col) = source
+                .position(e.span.start)
+                .unwrap_or_else(|| e.position(src));
             eprintln!("{e}\n --> {}:{line}:{col}", args[2]);
             ExitCode::FAILURE
         }

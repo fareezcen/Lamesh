@@ -34,6 +34,30 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
             i += source[i..].find('\n').unwrap_or(source.len() - i);
             continue;
         }
+        if source[i..].starts_with("/*") {
+            let start = i;
+            i += 2;
+            let mut depth = 1usize;
+            while i < source.len() && depth > 0 {
+                if source[i..].starts_with("/*") {
+                    depth += 1;
+                    i += 2;
+                } else if source[i..].starts_with("*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += source[i..].chars().next().unwrap().len_utf8();
+                }
+            }
+            if depth != 0 {
+                return Err(Diagnostic::new(
+                    "E0004",
+                    "unterminated block comment",
+                    Span { start, end: i },
+                ));
+            }
+            continue;
+        }
         let start = i;
         let kind = if c.is_alphabetic() || c == '_' {
             i += c.len_utf8();

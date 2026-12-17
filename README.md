@@ -20,7 +20,7 @@ cargo run -- ir examples/hello.lmsh
 cargo test --workspace
 ```
 
-The program prints `LAMESH`. The subset supports one `main` function, explicitly typed `String` bindings, string literals (with `\n`, `\t`, `\\` and `\"` escapes), binding references, `print`, and line comments. Names use Unicode alphabetic/alphanumeric characters or underscore. Spans are UTF-8 byte offsets; diagnostic columns count Unicode scalar values.
+The program prints `LAMESH`. The subset supports one `main` function, explicitly typed `String` bindings, string literals (with `\n`, `\t`, `\\` and `\"` escapes), binding references, `print`, line comments, and nested block comments. Names use Unicode alphabetic/alphanumeric characters or underscore. The source manager supports multiple files and in-memory sources. Spans are UTF-8 byte offsets; diagnostic columns count Unicode scalar values.
 
 There is no general expression parser, numeric type system, ownership or lifetime analysis, user-defined functions, control flow, module system, REPL, formatter, or complete runtime yet. String values currently have copy semantics; no LAMESH ownership guarantees are claimed. The workspace currently contains one crate with modules, not the planned modular crate architecture. See [the roadmap](docs/ROADMAP.md) and [language subset](docs/LANGUAGE_SPEC.md).
 
