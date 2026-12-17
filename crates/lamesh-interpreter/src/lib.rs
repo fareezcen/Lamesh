@@ -5,7 +5,7 @@ use lamesh_source::{Diagnostic, Span};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     Record(String, Vec<(String, Value)>),
-    Variant(String, String),
+    Variant(String, usize, String, Vec<Value>),
     Array(Vec<Value>),
     Tuple(Vec<Value>),
     String(String),
@@ -34,6 +34,13 @@ fn equal_values(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Float32(a), Value::Float32(b)) => f32::from_bits(*a) == f32::from_bits(*b),
         (Value::Float(a), Value::Float(b)) => f64::from_bits(*a) == f64::from_bits(*b),
+        (Value::Variant(a, ai, av, ap), Value::Variant(b, bi, bv, bp)) => {
+            a == b
+                && ai == bi
+                && av == bv
+                && ap.len() == bp.len()
+                && ap.iter().zip(bp).all(|(x, y)| equal_values(x, y))
+        }
         (Value::Record(a, af), Value::Record(b, bf)) => {
             a == b
                 && af.len() == bf.len()
@@ -59,7 +66,20 @@ fn format_value(value: &Value, nested: bool) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        Value::Variant(name, variant) => format!("{name}::{variant}"),
+        Value::Variant(name, _, variant, values) => {
+            if values.is_empty() {
+                format!("{name}::{variant}")
+            } else {
+                format!(
+                    "{name}::{variant}({})",
+                    values
+                        .iter()
+                        .map(|v| format_value(v, true))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
         Value::Array(values) => format!(
             "[{}]",
             values
@@ -286,6 +306,49 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
         }
         let ins = &code[frame.pc];
         match ins {
+            Instruction::VariantIs {
+                dst,
+                value: operand,
+                variant,
+            } => {
+                let Value::Variant(_, tag, _, _) = value(operand, &frame.locals) else {
+                    unreachable!("validated enum")
+                };
+                frame.locals[*dst] = Some(Value::Bool(tag == *variant));
+            }
+            Instruction::VariantField {
+                dst,
+                value: operand,
+                variant,
+                field,
+            } => {
+                let Value::Variant(_, tag, _, payload) = value(operand, &frame.locals) else {
+                    unreachable!("validated enum")
+                };
+                if tag != *variant {
+                    return Err(Diagnostic::new(
+                        "E0507",
+                        "enum payload does not match variant",
+                        Span { start: 0, end: 0 },
+                    ));
+                }
+                frame.locals[*dst] = Some(payload[*field].clone());
+            }
+            Instruction::SetField {
+                local,
+                path,
+                value: operand,
+            } => {
+                let replacement = value(operand, &frame.locals);
+                let mut cursor = frame.locals[*local].as_mut().expect("validated local");
+                for index in path {
+                    let Value::Record(_, fields) = cursor else {
+                        unreachable!("validated record")
+                    };
+                    cursor = &mut fields[*index].1;
+                }
+                *cursor = replacement;
+            }
             Instruction::Record { dst, ty, values } => {
                 let Type::Struct(name, fields) = ty else {
                     unreachable!("validated struct")
@@ -297,11 +360,21 @@ pub fn execute(program: &Program) -> Result<String, Diagnostic> {
                     .collect();
                 frame.locals[*dst] = Some(Value::Record(name.clone(), fields));
             }
-            Instruction::Variant { dst, ty, variant } => {
+            Instruction::Variant {
+                dst,
+                ty,
+                variant,
+                values,
+            } => {
                 let Type::Enum(name, variants) = ty else {
                     unreachable!("validated enum")
                 };
-                frame.locals[*dst] = Some(Value::Variant(name.clone(), variants[*variant].clone()));
+                frame.locals[*dst] = Some(Value::Variant(
+                    name.clone(),
+                    *variant,
+                    variants[*variant].0.clone(),
+                    values.iter().map(|v| value(v, &frame.locals)).collect(),
+                ));
             }
             Instruction::Member { dst, record, field } => {
                 let Value::Record(_, fields) = value(record, &frame.locals) else {

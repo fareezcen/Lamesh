@@ -106,8 +106,9 @@ fn invalid_record_and_enum_ir_are_rejected() {
         },
         Instruction::Variant {
             dst: 0,
-            ty: Type::Enum("C".into(), vec!["A".into()]),
+            ty: Type::Enum("C".into(), vec![("A".into(), vec![])]),
             variant: 1,
+            values: vec![],
         },
     ];
     for instruction in types {

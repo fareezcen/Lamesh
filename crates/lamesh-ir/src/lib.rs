@@ -58,11 +58,28 @@ pub enum Instruction {
         dst: usize,
         ty: Type,
         variant: usize,
+        values: Vec<Operand>,
     },
     Member {
         dst: usize,
         record: Operand,
         field: usize,
+    },
+    VariantIs {
+        dst: usize,
+        value: Operand,
+        variant: usize,
+    },
+    VariantField {
+        dst: usize,
+        value: Operand,
+        variant: usize,
+        field: usize,
+    },
+    SetField {
+        local: usize,
+        path: Vec<usize>,
+        value: Operand,
     },
     Print(Operand),
     Call {
@@ -268,22 +285,46 @@ impl Lower {
                 });
                 Ok((Operand::Local(dst), ty))
             }
-            Expr::Variant(name, variant, span) => {
+            Expr::Variant(name, variant, args, span) => {
                 let ty = self.types.get(name).cloned().ok_or_else(|| {
                     Diagnostic::new("E0201", format!("unknown type {name}"), *span)
                 })?;
                 let Type::Enum(_, variants) = &ty else {
                     return Err(Diagnostic::new("E0203", "expected enum type", *span));
                 };
-                let index = variants.iter().position(|v| v == variant).ok_or_else(|| {
-                    Diagnostic::new("E0200", format!("unknown variant {variant}"), *span)
-                })?;
+                let index = variants
+                    .iter()
+                    .position(|(v, _)| v == variant)
+                    .ok_or_else(|| {
+                        Diagnostic::new("E0200", format!("unknown variant {variant}"), *span)
+                    })?;
+                let payload = &variants[index].1;
+                if payload.len() != args.len() {
+                    return Err(Diagnostic::new(
+                        "E0205",
+                        "incorrect enum payload count",
+                        *span,
+                    ));
+                }
+                let mut values = Vec::new();
+                for (expr, expected) in args.iter().zip(payload) {
+                    let (op, actual) = self.expr_expected(expr, expected)?;
+                    if &actual != expected {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "enum payload type mismatch",
+                            expr.span(),
+                        ));
+                    }
+                    values.push(op);
+                }
                 let dst = self.locals;
                 self.locals += 1;
                 self.instructions.push(Instruction::Variant {
                     dst,
                     ty: ty.clone(),
                     variant: index,
+                    values,
                 });
                 Ok((Operand::Local(dst), ty))
             }
@@ -618,6 +659,196 @@ impl Lower {
                     }
                     self.instructions.push(Instruction::Store(index, operand));
                 }
+                Stmt::Match { value, arms, span } => {
+                    let (operand, ty) = self.expr(value)?;
+                    let Type::Enum(enum_name, variants) = ty else {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "match requires an enum value",
+                            *span,
+                        ));
+                    };
+                    if arms.is_empty() {
+                        return Err(Diagnostic::new("E0207", "non-exhaustive match", *span));
+                    }
+                    let mut covered = std::collections::HashSet::new();
+                    let mut wildcard = false;
+                    for (i, arm) in arms.iter().enumerate() {
+                        match &arm.pattern {
+                            lamesh_parser::Pattern::Wildcard => {
+                                if wildcard || i + 1 != arms.len() {
+                                    return Err(Diagnostic::new(
+                                        "E0207",
+                                        "wildcard must be the final arm",
+                                        arm.span,
+                                    ));
+                                }
+                                wildcard = true;
+                            }
+                            lamesh_parser::Pattern::Variant {
+                                ty,
+                                variant,
+                                bindings,
+                            } => {
+                                if ty != &enum_name {
+                                    return Err(Diagnostic::new(
+                                        "E0203",
+                                        "pattern enum type mismatch",
+                                        arm.span,
+                                    ));
+                                }
+                                let index = variants
+                                    .iter()
+                                    .position(|(n, _)| n == variant)
+                                    .ok_or_else(|| {
+                                        Diagnostic::new(
+                                            "E0200",
+                                            format!("unknown variant {variant}"),
+                                            arm.span,
+                                        )
+                                    })?;
+                                if !covered.insert(index) {
+                                    return Err(Diagnostic::new(
+                                        "E0207",
+                                        "duplicate match arm",
+                                        arm.span,
+                                    ));
+                                }
+                                if bindings.len() != variants[index].1.len() {
+                                    return Err(Diagnostic::new(
+                                        "E0205",
+                                        "incorrect pattern payload count",
+                                        arm.span,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if !wildcard && covered.len() != variants.len() {
+                        return Err(Diagnostic::new("E0207", "non-exhaustive match", *span));
+                    }
+                    let outer = self.names.clone();
+                    let mut jumps = Vec::new();
+                    for (position, arm) in arms.iter().enumerate() {
+                        self.names = outer.clone();
+                        let mut branch = None;
+                        if let lamesh_parser::Pattern::Variant {
+                            variant, bindings, ..
+                        } = &arm.pattern
+                        {
+                            let index = variants
+                                .iter()
+                                .position(|(n, _)| n == variant)
+                                .expect("checked variant");
+                            if position + 1 != arms.len() {
+                                let test = self.locals;
+                                self.locals += 1;
+                                self.instructions.push(Instruction::VariantIs {
+                                    dst: test,
+                                    value: operand.clone(),
+                                    variant: index,
+                                });
+                                let b = self.instructions.len();
+                                self.instructions.push(Instruction::BranchFalse {
+                                    condition: Operand::Local(test),
+                                    target: 0,
+                                });
+                                branch = Some(b);
+                            }
+                            for (field, (name, span)) in bindings.iter().enumerate() {
+                                if name == "_" {
+                                    continue;
+                                }
+                                if self.names.contains_key(name) {
+                                    return Err(Diagnostic::new(
+                                        "E0202",
+                                        format!("duplicate binding {name}"),
+                                        *span,
+                                    ));
+                                }
+                                let dst = self.locals;
+                                self.locals += 1;
+                                self.instructions.push(Instruction::VariantField {
+                                    dst,
+                                    value: operand.clone(),
+                                    variant: index,
+                                    field,
+                                });
+                                self.names.insert(
+                                    name.clone(),
+                                    (dst, variants[index].1[field].clone(), false, *span),
+                                );
+                            }
+                        }
+                        self.statements(&arm.body)?;
+                        if position + 1 != arms.len() {
+                            let jump = self.instructions.len();
+                            self.instructions.push(Instruction::Jump(0));
+                            jumps.push(jump);
+                        }
+                        let next = self.instructions.len();
+                        if let Some(b) = branch {
+                            if let Instruction::BranchFalse { target, .. } =
+                                &mut self.instructions[b]
+                            {
+                                *target = next;
+                            }
+                        }
+                    }
+                    self.names = outer;
+                    let end = self.instructions.len();
+                    for jump in jumps {
+                        self.instructions[jump] = Instruction::Jump(end);
+                    }
+                }
+                Stmt::AssignField {
+                    name,
+                    span,
+                    fields,
+                    value,
+                } => {
+                    let (index, mut ty, mutable, declaration) =
+                        self.names.get(name).cloned().ok_or_else(|| {
+                            Diagnostic::new("E0200", format!("unknown name {name}"), *span)
+                        })?;
+                    if !mutable {
+                        return Err(Diagnostic::new(
+                            "E0204",
+                            "cannot assign to an immutable binding",
+                            *span,
+                        )
+                        .with_label(declaration, "binding declared here")
+                        .with_help("use a mutable local binding if reassignment is intended"));
+                    }
+                    let mut path = Vec::new();
+                    for field in fields {
+                        let Type::Struct(_, schema) = ty else {
+                            return Err(Diagnostic::new(
+                                "E0203",
+                                "field assignment requires a struct",
+                                *span,
+                            ));
+                        };
+                        let i = schema.iter().position(|(n, _)| n == field).ok_or_else(|| {
+                            Diagnostic::new("E0200", format!("unknown field {field}"), *span)
+                        })?;
+                        ty = schema[i].1.clone();
+                        path.push(i);
+                    }
+                    let (operand, actual) = self.expr_expected(value, &ty)?;
+                    if actual != ty {
+                        return Err(Diagnostic::new(
+                            "E0203",
+                            "field assignment type mismatch",
+                            value.span(),
+                        ));
+                    }
+                    self.instructions.push(Instruction::SetField {
+                        local: index,
+                        path,
+                        value: operand,
+                    });
+                }
                 Stmt::While { condition, body } => {
                     let start = self.instructions.len();
                     let (operand, ty) = self.expr(condition)?;
@@ -739,14 +970,26 @@ fn declaration_type(
         }
         lamesh_parser::Declaration::Enum { variants, .. } => {
             let mut names = std::collections::HashSet::new();
-            if variants.iter().any(|v| !names.insert(v)) {
+            if variants.iter().any(|(v, _)| !names.insert(v)) {
                 return Err(Diagnostic::new(
                     "E0202",
                     "duplicate enum variant",
                     Span { start: 0, end: 0 },
                 ));
             }
-            Type::Enum(name.to_owned(), variants.clone())
+            let resolved = variants
+                .iter()
+                .map(|(name, fields)| {
+                    Ok((
+                        name.clone(),
+                        fields
+                            .iter()
+                            .map(|ty| field_type(ty, declarations, stack))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, Diagnostic>>()?;
+            Type::Enum(name.to_owned(), resolved)
         }
     };
     stack.pop();
@@ -896,7 +1139,10 @@ fn valid_type(ty: &Type) -> bool {
         }
         Type::Enum(name, variants) => {
             let mut names = std::collections::HashSet::new();
-            !name.is_empty() && variants.iter().all(|v| !v.is_empty() && names.insert(v))
+            !name.is_empty()
+                && variants.iter().all(|(v, fields)| {
+                    !v.is_empty() && names.insert(v) && fields.iter().all(valid_type)
+                })
         }
         _ => true,
     }
@@ -944,6 +1190,53 @@ fn validate_code(
         let mut locals = states[pc].clone().ok_or_else(invalid)?;
         let mut successors = vec![pc + 1];
         match &instructions[pc] {
+            Instruction::VariantIs {
+                dst,
+                value,
+                variant,
+            } => {
+                let Type::Enum(_, variants) = operand_type(value, &locals)? else {
+                    return Err(invalid());
+                };
+                if *variant >= variants.len() {
+                    return Err(invalid());
+                }
+                write_local(&mut locals, *dst, Type::Bool)?;
+            }
+            Instruction::VariantField {
+                dst,
+                value,
+                variant,
+                field,
+            } => {
+                let Type::Enum(_, variants) = operand_type(value, &locals)? else {
+                    return Err(invalid());
+                };
+                let ty = variants
+                    .get(*variant)
+                    .and_then(|(_, fields)| fields.get(*field))
+                    .cloned()
+                    .ok_or_else(invalid)?;
+                write_local(&mut locals, *dst, ty)?;
+            }
+            Instruction::SetField { local, path, value } => {
+                if path.is_empty() {
+                    return Err(invalid());
+                }
+                let mut ty = operand_type(&Operand::Local(*local), &locals)?;
+                for index in path {
+                    let Type::Struct(_, fields) = ty else {
+                        return Err(invalid());
+                    };
+                    ty = fields
+                        .get(*index)
+                        .map(|(_, ty)| ty.clone())
+                        .ok_or_else(invalid)?;
+                }
+                if operand_type(value, &locals)? != ty {
+                    return Err(invalid());
+                }
+            }
             Instruction::Record { dst, ty, values } => {
                 if !valid_type(ty) {
                     return Err(invalid());
@@ -961,15 +1254,26 @@ fn validate_code(
                 }
                 write_local(&mut locals, *dst, ty.clone())?;
             }
-            Instruction::Variant { dst, ty, variant } => {
+            Instruction::Variant {
+                dst,
+                ty,
+                variant,
+                values,
+            } => {
                 if !valid_type(ty) {
                     return Err(invalid());
                 }
                 let Type::Enum(_, variants) = ty else {
                     return Err(invalid());
                 };
-                if *variant >= variants.len() {
+                let payload = &variants.get(*variant).ok_or_else(invalid)?.1;
+                if values.len() != payload.len() {
                     return Err(invalid());
+                }
+                for (value, expected) in values.iter().zip(payload) {
+                    if operand_type(value, &locals)? != *expected {
+                        return Err(invalid());
+                    }
                 }
                 write_local(&mut locals, *dst, ty.clone())?;
             }

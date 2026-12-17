@@ -30,6 +30,8 @@ pub enum Kind {
     EqualEqual,
     Less,
     String(String),
+    Match,
+    FatArrow,
     Struct,
     Enum,
     ColonColon,
@@ -206,6 +208,7 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                 i += n.len_utf8();
             }
             match &source[start..i] {
+                "match" => Kind::Match,
                 "struct" => Kind::Struct,
                 "enum" => Kind::Enum,
                 "fn" => Kind::Fn,
@@ -372,6 +375,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
                     Kind::GreaterEqual
                 }
                 '>' => Kind::Greater,
+                '=' if source[i..].starts_with('>') => {
+                    i += 1;
+                    Kind::FatArrow
+                }
                 '=' if source[i..].starts_with('=') => {
                     i += 1;
                     Kind::EqualEqual

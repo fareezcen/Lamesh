@@ -15,3 +15,4 @@
 - Added Char literals, scientific notation, numeric separators and bases, bitwise and shift operators, and operand labels for type mismatches.
 - Added nested arrays and tuples, typed construction, indexing, and tuple field access.
 - Added typed empty arrays, composite printing, structs and unit enum variants.
+- Added tuple-like enum payloads, exhaustive enum match statements, mutable struct fields and empty struct literals.

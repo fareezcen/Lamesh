@@ -17,7 +17,7 @@ pub enum Declaration {
     Enum {
         name: String,
         span: Span,
-        variants: Vec<String>,
+        variants: Vec<(String, Vec<Type>)>,
     },
 }
 #[derive(Debug)]
@@ -32,7 +32,7 @@ pub struct Function {
 pub enum Type {
     Named(String),
     Struct(String, Vec<(String, Type)>),
-    Enum(String, Vec<String>),
+    Enum(String, Vec<(String, Vec<Type>)>),
     Array(Box<Type>, usize),
     Tuple(Vec<Type>),
     String,
@@ -160,7 +160,7 @@ pub enum UnaryOp {
 #[derive(Debug)]
 pub enum Expr {
     Record(String, Vec<(String, Expr)>, Span),
-    Variant(String, String, Span),
+    Variant(String, String, Vec<Expr>, Span),
     Member(Box<Expr>, String, Span),
     Array(Vec<Expr>, Span),
     Tuple(Vec<Expr>, Span),
@@ -182,7 +182,7 @@ impl Expr {
     pub fn span(&self) -> Span {
         match self {
             Self::Record(_, _, s)
-            | Self::Variant(_, _, s)
+            | Self::Variant(_, _, _, s)
             | Self::Member(_, _, s)
             | Self::Array(_, s)
             | Self::Tuple(_, s)
@@ -203,6 +203,21 @@ impl Expr {
     }
 }
 #[derive(Debug)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+#[derive(Debug)]
+pub enum Pattern {
+    Wildcard,
+    Variant {
+        ty: String,
+        variant: String,
+        bindings: Vec<(String, Span)>,
+    },
+}
+#[derive(Debug)]
 pub enum Stmt {
     Let {
         name: String,
@@ -211,11 +226,22 @@ pub enum Stmt {
         ty: Type,
         value: Expr,
     },
+    Match {
+        value: Expr,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
     Print(Expr),
     Return(Expr),
     Assign {
         name: String,
         span: Span,
+        value: Expr,
+    },
+    AssignField {
+        name: String,
+        span: Span,
+        fields: Vec<String>,
         value: Expr,
     },
     While {
@@ -231,6 +257,7 @@ pub enum Stmt {
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
+    suppress_empty_record: bool,
 }
 impl Parser<'_> {
     fn current(&self) -> &Token {
@@ -319,19 +346,75 @@ impl Parser<'_> {
         self.take(Kind::LBrace)?;
         let mut statements = Vec::new();
         while self.current().kind != Kind::RBrace {
-            if self.current().kind == Kind::Return {
+            if self.current().kind == Kind::Match {
+                let start = self.take(Kind::Match)?.span.start;
+                self.suppress_empty_record = true;
+                let value = self.expr(0)?;
+                self.suppress_empty_record = false;
+                self.take(Kind::LBrace)?;
+                let mut arms = Vec::new();
+                while self.current().kind != Kind::RBrace {
+                    let (name, span) = self.ident()?;
+                    let pattern = if name == "_" {
+                        Pattern::Wildcard
+                    } else {
+                        self.take(Kind::ColonColon)?;
+                        let (variant, _) = self.ident()?;
+                        let mut bindings = Vec::new();
+                        if self.current().kind == Kind::LParen {
+                            self.take(Kind::LParen)?;
+                            if self.current().kind != Kind::RParen {
+                                loop {
+                                    bindings.push(self.ident()?);
+                                    if self.current().kind != Kind::Comma {
+                                        break;
+                                    }
+                                    self.take(Kind::Comma)?;
+                                }
+                            }
+                            self.take(Kind::RParen)?;
+                        }
+                        Pattern::Variant {
+                            ty: name,
+                            variant,
+                            bindings,
+                        }
+                    };
+                    self.take(Kind::FatArrow)?;
+                    let body = self.block()?;
+                    arms.push(MatchArm {
+                        pattern,
+                        body,
+                        span,
+                    });
+                    if self.current().kind != Kind::Comma {
+                        break;
+                    }
+                    self.take(Kind::Comma)?;
+                }
+                let end = self.take(Kind::RBrace)?.span.end;
+                statements.push(Stmt::Match {
+                    value,
+                    arms,
+                    span: Span { start, end },
+                });
+            } else if self.current().kind == Kind::Return {
                 self.take(Kind::Return)?;
                 let value = self.expr(0)?;
                 self.take(Kind::Semicolon)?;
                 statements.push(Stmt::Return(value));
             } else if self.current().kind == Kind::While {
                 self.take(Kind::While)?;
+                self.suppress_empty_record = true;
                 let condition = self.expr(0)?;
+                self.suppress_empty_record = false;
                 let body = self.block()?;
                 statements.push(Stmt::While { condition, body });
             } else if self.current().kind == Kind::If {
                 self.take(Kind::If)?;
+                self.suppress_empty_record = true;
                 let condition = self.expr(0)?;
+                self.suppress_empty_record = false;
                 let then_block = self.block()?;
                 let else_block = if self.current().kind == Kind::Else {
                     self.take(Kind::Else)?;
@@ -367,7 +450,22 @@ impl Parser<'_> {
                 });
             } else {
                 let (name, span) = self.ident()?;
-                if self.current().kind == Kind::Equal {
+                if self.current().kind == Kind::Dot {
+                    let mut fields = Vec::new();
+                    while self.current().kind == Kind::Dot {
+                        self.take(Kind::Dot)?;
+                        fields.push(self.ident()?.0);
+                    }
+                    self.take(Kind::Equal)?;
+                    let value = self.expr(0)?;
+                    self.take(Kind::Semicolon)?;
+                    statements.push(Stmt::AssignField {
+                        name,
+                        span,
+                        fields,
+                        value,
+                    });
+                } else if self.current().kind == Kind::Equal {
                     self.take(Kind::Equal)?;
                     let value = self.expr(0)?;
                     self.take(Kind::Semicolon)?;
@@ -390,6 +488,13 @@ impl Parser<'_> {
         }
         self.take(Kind::RBrace)?;
         Ok(statements)
+    }
+    fn nested_expr(&mut self) -> Result<Expr, Diagnostic> {
+        let previous = self.suppress_empty_record;
+        self.suppress_empty_record = false;
+        let result = self.expr(0);
+        self.suppress_empty_record = previous;
+        result
     }
     fn expr(&mut self, min_bp: u8) -> Result<Expr, Diagnostic> {
         let t = self.current().clone();
@@ -441,28 +546,48 @@ impl Parser<'_> {
                 self.pos += 1;
                 if self.current().kind == Kind::ColonColon {
                     self.take(Kind::ColonColon)?;
-                    let (variant, end) = self.ident()?;
+                    let (variant, name_span) = self.ident()?;
+                    let mut args = Vec::new();
+                    let mut end = name_span.end;
+                    if self.current().kind == Kind::LParen {
+                        self.take(Kind::LParen)?;
+                        if self.current().kind != Kind::RParen {
+                            loop {
+                                args.push(self.nested_expr()?);
+                                if self.current().kind != Kind::Comma {
+                                    break;
+                                }
+                                self.take(Kind::Comma)?;
+                            }
+                        }
+                        end = self.take(Kind::RParen)?.span.end;
+                    }
                     Expr::Variant(
                         s,
                         variant,
+                        args,
                         Span {
                             start: t.span.start,
-                            end: end.end,
+                            end,
                         },
                     )
                 } else if self.current().kind == Kind::LBrace
-                    && matches!(
-                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
-                        Some(Kind::Ident(_))
-                    )
-                    && matches!(
-                        self.tokens.get(self.pos + 2).map(|t| &t.kind),
-                        Some(Kind::Colon)
-                    )
+                    && ((!self.suppress_empty_record
+                        && matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(Kind::RBrace)
+                        ))
+                        || (matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(Kind::Ident(_))
+                        ) && matches!(
+                            self.tokens.get(self.pos + 2).map(|t| &t.kind),
+                            Some(Kind::Colon)
+                        )))
                 {
                     self.take(Kind::LBrace)?;
                     let mut fields = Vec::new();
-                    loop {
+                    while self.current().kind != Kind::RBrace {
                         let (name, _) = self.ident()?;
                         self.take(Kind::Colon)?;
                         let value = self.expr(0)?;
@@ -489,7 +614,7 @@ impl Parser<'_> {
                     let mut args = Vec::new();
                     if self.current().kind != Kind::RParen {
                         loop {
-                            args.push(self.expr(0)?);
+                            args.push(self.nested_expr()?);
                             if self.current().kind != Kind::Comma {
                                 break;
                             }
@@ -590,7 +715,7 @@ impl Parser<'_> {
                         },
                     )
                 } else {
-                    let first = self.expr(0)?;
+                    let first = self.nested_expr()?;
                     if self.current().kind != Kind::Comma {
                         self.take(Kind::RParen)?;
                         first
@@ -701,7 +826,11 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
             Span { start: 0, end: 0 },
         ));
     }
-    let mut p = Parser { tokens, pos: 0 };
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        suppress_empty_record: false,
+    };
     let mut main = None;
     let mut functions = Vec::new();
     let mut declarations = Vec::new();
@@ -719,7 +848,21 @@ pub fn parse(tokens: &[Token]) -> Result<Program, Diagnostic> {
                     p.take(Kind::Colon)?;
                     fields.push((item, p.ty()?));
                 } else {
-                    variants.push(item);
+                    let mut payload = Vec::new();
+                    if p.current().kind == Kind::LParen {
+                        p.take(Kind::LParen)?;
+                        if p.current().kind != Kind::RParen {
+                            loop {
+                                payload.push(p.ty()?);
+                                if p.current().kind != Kind::Comma {
+                                    break;
+                                }
+                                p.take(Kind::Comma)?;
+                            }
+                        }
+                        p.take(Kind::RParen)?;
+                    }
+                    variants.push((item, payload));
                 }
                 if p.current().kind != Kind::Comma {
                     break;
